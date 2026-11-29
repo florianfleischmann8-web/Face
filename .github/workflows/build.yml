@@ -193,6 +193,125 @@ jobs:
           }
           MAGNETSCAN_EOF
 
+          mkdir -p app/src/main/java/de/magnetscan/audio
+          cat > app/src/main/java/de/magnetscan/audio/ToneFeedback.kt <<'MAGNETSCAN_EOF'
+          package de.magnetscan.audio
+
+          import android.media.AudioAttributes
+          import android.media.AudioFormat
+          import android.media.AudioTrack
+          import kotlin.math.PI
+          import kotlin.math.max
+          import kotlin.math.sin
+
+          /**
+           * Detektor-Ton: Tonhöhe und Pulsrate steigen mit der Signalstärke.
+           * Wird nur aus dem Haupt-Thread gesteuert.
+           */
+          class ToneFeedback {
+
+              /** 0..1, wird ständig aus der Oberfläche gesetzt. */
+              @Volatile
+              var level: Float = 0f
+
+              var enabled: Boolean = false
+                  set(value) {
+                      field = value
+                      if (value && !paused) startThread() else stopThread()
+                  }
+
+              private var paused = false
+
+              @Volatile
+              private var running = false
+              private var thread: Thread? = null
+
+              fun pause() {
+                  paused = true
+                  stopThread()
+              }
+
+              fun resume() {
+                  paused = false
+                  if (enabled) startThread()
+              }
+
+              private fun startThread() {
+                  if (thread != null) return
+                  running = true
+                  thread = Thread({ loop() }, "detector-tone").apply {
+                      priority = Thread.MAX_PRIORITY
+                      start()
+                  }
+              }
+
+              private fun stopThread() {
+                  running = false
+                  thread?.join(300)
+                  thread = null
+              }
+
+              private fun loop() {
+                  val sr = 44100
+                  val minBuf = AudioTrack.getMinBufferSize(sr, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+                  val track = try {
+                      AudioTrack.Builder()
+                          .setAudioAttributes(
+                              AudioAttributes.Builder()
+                                  .setUsage(AudioAttributes.USAGE_MEDIA)
+                                  .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                  .build(),
+                          )
+                          .setAudioFormat(
+                              AudioFormat.Builder()
+                                  .setSampleRate(sr)
+                                  .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                  .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                                  .build(),
+                          )
+                          .setBufferSizeInBytes(max(minBuf, 4096))
+                          .setTransferMode(AudioTrack.MODE_STREAM)
+                          .build()
+                  } catch (e: Exception) {
+                      return
+                  }
+
+                  val buf = ShortArray(512)
+                  var phase = 0.0
+                  var pulse = 0.0
+                  var amp = 0.0
+                  var freq = 200.0
+                  try {
+                      track.play()
+                      while (running) {
+                          val l = level.coerceIn(0f, 1f).toDouble()
+                          val targetAmp = if (l < 0.03) 0.0 else 0.15 + 0.55 * l
+                          val targetFreq = 220.0 + 1500.0 * l
+                          val pulseRate = 2.0 + 16.0 * l
+                          for (i in buf.indices) {
+                              amp += (targetAmp - amp) * 0.002
+                              freq += (targetFreq - freq) * 0.002
+                              phase += 2.0 * PI * freq / sr
+                              if (phase > 2.0 * PI) phase -= 2.0 * PI
+                              pulse += 2.0 * PI * pulseRate / sr
+                              if (pulse > 2.0 * PI) pulse -= 2.0 * PI
+                              val gate = 0.55 + 0.45 * sin(pulse)
+                              buf[i] = (sin(phase) * amp * gate * 26000.0).toInt().toShort()
+                          }
+                          track.write(buf, 0, buf.size)
+                      }
+                  } catch (_: Exception) {
+                  } finally {
+                      try {
+                          track.stop()
+                      } catch (_: Exception) {
+                      }
+                      track.release()
+                  }
+              }
+          }
+          MAGNETSCAN_EOF
+
           mkdir -p app/src/main/java/de/magnetscan/sensor
           cat > app/src/main/java/de/magnetscan/sensor/Fft.kt <<'MAGNETSCAN_EOF'
           package de.magnetscan.sensor
@@ -264,6 +383,120 @@ jobs:
                           i += len
                       }
                       len = len shl 1
+                  }
+              }
+          }
+          MAGNETSCAN_EOF
+
+          mkdir -p app/src/main/java/de/magnetscan/sensor
+          cat > app/src/main/java/de/magnetscan/sensor/MagCalibration.kt <<'MAGNETSCAN_EOF'
+          package de.magnetscan.sensor
+
+          import kotlin.math.abs
+          import kotlin.math.cbrt
+          import kotlin.math.max
+          import kotlin.math.min
+          import kotlin.math.sqrt
+
+          /**
+           * Eigene Magnetometer-Kalibrierung (Hard-Iron + Soft-Iron, achsenparallel).
+           * korrigiert = (roh - Mitte) * Skalierung
+           * Hard-Iron = Eigenfeld des Handys (Magnete, S Pen, Lautsprecher),
+           * Soft-Iron = Verzerrung durch Eisenteile im Handy.
+           */
+          class MagCalibration(
+              val cx: Float, val cy: Float, val cz: Float,
+              val sx: Float, val sy: Float, val sz: Float,
+              /** Stärke des Erdfelds während der Kalibrierung (µT). */
+              val radius: Float,
+              /** Restfehler: wie stark die Feldstärke nach der Korrektur beim Drehen noch schwankt (µT). */
+              val rms: Float,
+          ) {
+              companion object {
+                  /**
+                   * Passt ein achsenparalleles Ellipsoid an die Messpunkte an:
+                   * p0 x² + p1 y² + p2 z² + p3 x + p4 y + p5 z = 1 (kleinste Quadrate).
+                   * Gibt null zurück, wenn zu wenig gedreht wurde oder das Ergebnis unplausibel ist.
+                   */
+                  fun fit(xs: FloatArray, ys: FloatArray, zs: FloatArray, n: Int): MagCalibration? {
+                      if (n < 50) return null
+                      // Mittelwert abziehen -> numerisch stabiler
+                      var mx = 0.0; var my = 0.0; var mz = 0.0
+                      for (i in 0 until n) { mx += xs[i]; my += ys[i]; mz += zs[i] }
+                      mx /= n; my /= n; mz /= n
+
+                      val a = Array(6) { DoubleArray(6) }
+                      val b = DoubleArray(6)
+                      val row = DoubleArray(6)
+                      for (i in 0 until n) {
+                          val x = xs[i] - mx
+                          val y = ys[i] - my
+                          val z = zs[i] - mz
+                          row[0] = x * x; row[1] = y * y; row[2] = z * z
+                          row[3] = x; row[4] = y; row[5] = z
+                          for (r in 0 until 6) {
+                              b[r] += row[r]
+                              for (c in 0 until 6) a[r][c] += row[r] * row[c]
+                          }
+                      }
+                      val p = solve(a, b) ?: return null
+                      if (p[0] <= 0 || p[1] <= 0 || p[2] <= 0) return null
+
+                      val ox = -p[3] / (2 * p[0])
+                      val oy = -p[4] / (2 * p[1])
+                      val oz = -p[5] / (2 * p[2])
+                      val g = 1 + p[3] * p[3] / (4 * p[0]) + p[4] * p[4] / (4 * p[1]) + p[5] * p[5] / (4 * p[2])
+                      if (g <= 0) return null
+                      val ax = sqrt(g / p[0])
+                      val ay = sqrt(g / p[1])
+                      val az = sqrt(g / p[2])
+                      val r = cbrt(ax * ay * az)
+                      if (r < 10 || r > 150) return null // Erdfeld liegt überall zwischen ca. 22 und 67 µT
+                      val ratio = max(ax, max(ay, az)) / min(ax, min(ay, az))
+                      if (ratio > 1.6) return null
+
+                      val cal = MagCalibration(
+                          (ox + mx).toFloat(), (oy + my).toFloat(), (oz + mz).toFloat(),
+                          (r / ax).toFloat(), (r / ay).toFloat(), (r / az).toFloat(),
+                          r.toFloat(), 0f,
+                      )
+                      // Restfehler und Abdeckung prüfen
+                      var se = 0.0
+                      val lo = DoubleArray(3) { Double.MAX_VALUE }
+                      val hi = DoubleArray(3) { -Double.MAX_VALUE }
+                      for (i in 0 until n) {
+                          val x = (xs[i] - cal.cx) * cal.sx
+                          val y = (ys[i] - cal.cy) * cal.sy
+                          val z = (zs[i] - cal.cz) * cal.sz
+                          val e = sqrt((x * x + y * y + z * z).toDouble()) - r
+                          se += e * e
+                          lo[0] = min(lo[0], x.toDouble()); hi[0] = max(hi[0], x.toDouble())
+                          lo[1] = min(lo[1], y.toDouble()); hi[1] = max(hi[1], y.toDouble())
+                          lo[2] = min(lo[2], z.toDouble()); hi[2] = max(hi[2], z.toDouble())
+                      }
+                      for (k in 0..2) if (hi[k] - lo[k] < 1.2 * r) return null
+                      val rms = sqrt(se / n)
+                      if (rms > 0.15 * r) return null
+                      return MagCalibration(cal.cx, cal.cy, cal.cz, cal.sx, cal.sy, cal.sz, cal.radius, rms.toFloat())
+                  }
+
+                  /** Gauß-Elimination mit Pivotsuche. */
+                  private fun solve(a: Array<DoubleArray>, b: DoubleArray): DoubleArray? {
+                      val n = b.size
+                      val m = Array(n) { r -> DoubleArray(n + 1) { c -> if (c < n) a[r][c] else b[r] } }
+                      for (col in 0 until n) {
+                          var piv = col
+                          for (r in col + 1 until n) if (abs(m[r][col]) > abs(m[piv][col])) piv = r
+                          if (abs(m[piv][col]) < 1e-12) return null
+                          val tmp = m[col]; m[col] = m[piv]; m[piv] = tmp
+                          for (r in 0 until n) {
+                              if (r == col) continue
+                              val f = m[r][col] / m[col][col]
+                              if (f == 0.0) continue
+                              for (c in col..n) m[r][c] -= f * m[col][c]
+                          }
+                      }
+                      return DoubleArray(n) { r -> m[r][n] / m[r][r] }
                   }
               }
           }
@@ -354,6 +587,13 @@ jobs:
               val domAmp: Float = 0f,
               val recording: Boolean = false,
               val recordedSamples: Int = 0,
+              val calibrating: Boolean = false,
+              val calProgress: Float = 0f,
+              val calCoverage: FloatArray = FloatArray(3),
+              val calMessage: String? = null,
+              val hasOwnCal: Boolean = false,
+              val calRms: Float = 0f,
+              val usingRaw: Boolean = false,
           )
 
           /** Einfacher Ringpuffer für Float-Werte. */
@@ -391,7 +631,9 @@ jobs:
 
               private val sm = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
               private val mag: Sensor? = sm.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
+              private val magRaw: Sensor? = sm.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD_UNCALIBRATED)
               private val rot: Sensor? = sm.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+              private val prefs = context.getSharedPreferences("magnetscan", Context.MODE_PRIVATE)
               private val recDir = File(context.cacheDir, "recordings")
               private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -467,10 +709,30 @@ jobs:
 
               private val fft = Fft(FFT_SIZE)
 
+              // ---- Eigene Kalibrierung ----
+              @Volatile
+              private var cal: MagCalibration? = loadCal()
+              private var calibrating = false
+              private var calStartTs = 0L
+              private var calN = 0
+              private var calSkip = 0
+              private val calX = FloatArray(CAL_MAX)
+              private val calY = FloatArray(CAL_MAX)
+              private val calZ = FloatArray(CAL_MAX)
+              private val calLo = FloatArray(3)
+              private val calHi = FloatArray(3)
+              private var calRefSum = 0.0
+              private var calRefN = 0
+              private var calProgress = 0f
+              private val calCoverage = FloatArray(3)
+              private var calMessage: String? = null
+
               val available: Boolean get() = mag != null
 
               fun start() {
-                  val sensor = mag ?: return
+                  // Rohdaten bevorzugen: Androids eigene Kalibrierung springt immer wieder,
+                  // unsere bleibt fest.
+                  val sensor = magRaw ?: mag ?: return
                   if (thread != null) return
                   val t = HandlerThread("magnet-sensor", Process.THREAD_PRIORITY_URGENT_DISPLAY)
                   t.start()
@@ -479,7 +741,7 @@ jobs:
                   handler = h
                   h.post { resetProcessing() }
                   sm.registerListener(this, sensor, samplingPeriodUs, h)
-                  rot?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME, h) }
+                  rot?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_FASTEST, h) }
               }
 
               fun stop() {
@@ -506,6 +768,99 @@ jobs:
               /** Aktuelles Feld als "Null" (Erdfeld + Umgebung) übernehmen. */
               fun zero() {
                   handler?.post { beginZero() }
+              }
+
+              /** Kalibrierung starten: Handy 10-30 s langsam in alle Richtungen drehen. */
+              fun startCalibration() {
+                  handler?.post {
+                      calibrating = true
+                      calStartTs = 0L
+                      calN = 0
+                      calSkip = 0
+                      calLo.fill(Float.MAX_VALUE)
+                      calHi.fill(-Float.MAX_VALUE)
+                      calRefSum = 0.0
+                      calRefN = 0
+                      calProgress = 0f
+                      calCoverage.fill(0f)
+                      calMessage = null
+                  }
+              }
+
+              fun cancelCalibration() {
+                  handler?.post { calibrating = false }
+              }
+
+              fun clearCalibration() {
+                  handler?.post {
+                      cal = null
+                      prefs.edit().putBoolean("cal_ok", false).apply()
+                      calMessage = "Eigene Kalibrierung gelöscht – Android-Kalibrierung aktiv."
+                      beginZero()
+                  }
+              }
+
+              fun dismissCalMessage() {
+                  handler?.post { calMessage = null }
+              }
+
+              private fun loadCal(): MagCalibration? {
+                  if (!prefs.getBoolean("cal_ok", false)) return null
+                  return MagCalibration(
+                      prefs.getFloat("cx", 0f), prefs.getFloat("cy", 0f), prefs.getFloat("cz", 0f),
+                      prefs.getFloat("sx", 1f), prefs.getFloat("sy", 1f), prefs.getFloat("sz", 1f),
+                      prefs.getFloat("r", 0f), prefs.getFloat("rms", 0f),
+                  )
+              }
+
+              private fun saveCal(c: MagCalibration) {
+                  prefs.edit()
+                      .putBoolean("cal_ok", true)
+                      .putFloat("cx", c.cx).putFloat("cy", c.cy).putFloat("cz", c.cz)
+                      .putFloat("sx", c.sx).putFloat("sy", c.sy).putFloat("sz", c.sz)
+                      .putFloat("r", c.radius).putFloat("rms", c.rms)
+                      .apply()
+              }
+
+              private fun collectCal(rx: Float, ry: Float, rz: Float, refMag: Float, ts: Long) {
+                  if (calStartTs == 0L) calStartTs = ts
+                  val elapsed = (ts - calStartTs) / 1e9f
+                  calRefSum += refMag
+                  calRefN++
+                  // nur jeden 2. Wert speichern
+                  calSkip = (calSkip + 1) % 2
+                  if (calSkip == 0 && calN < CAL_MAX) {
+                      calX[calN] = rx; calY[calN] = ry; calZ[calN] = rz
+                      calN++
+                      calLo[0] = minOf(calLo[0], rx); calHi[0] = maxOf(calHi[0], rx)
+                      calLo[1] = minOf(calLo[1], ry); calHi[1] = maxOf(calHi[1], ry)
+                      calLo[2] = minOf(calLo[2], rz); calHi[2] = maxOf(calHi[2], rz)
+                  }
+                  val ref = if (calRefN > 0) (calRefSum / calRefN).toFloat() else 50f
+                  var minCov = 1f
+                  for (k in 0..2) {
+                      calCoverage[k] = if (calN > 1) ((calHi[k] - calLo[k]) / (2f * ref)).coerceIn(0f, 1f) else 0f
+                      minCov = minOf(minCov, calCoverage[k])
+                  }
+                  calProgress = minOf(minCov / 0.9f, elapsed / CAL_MIN_S).coerceIn(0f, 1f)
+                  val done = (minCov >= 0.9f && elapsed >= CAL_MIN_S) || elapsed >= CAL_MAX_S || calN >= CAL_MAX
+                  if (!done) return
+
+                  calibrating = false
+                  val c = MagCalibration.fit(calX, calY, calZ, calN)
+                  if (c == null) {
+                      calMessage = "Kalibrierung fehlgeschlagen: Drehe das Handy in wirklich alle Richtungen " +
+                          "(auch auf den Kopf und hochkant) und halte Abstand zu Metall."
+                  } else {
+                      cal = c
+                      saveCal(c)
+                      calMessage = String.format(
+                          Locale.GERMANY,
+                          "Kalibriert! Erdfeld %.0f µT, Restfehler beim Drehen ± %.1f µT.",
+                          c.radius, c.rms,
+                      )
+                      beginZero()
+                  }
               }
 
               fun resetPeak() {
@@ -571,7 +926,9 @@ jobs:
               }
 
               override fun onAccuracyChanged(sensor: Sensor, acc: Int) {
-                  if (sensor.type == Sensor.TYPE_MAGNETIC_FIELD) accuracy = acc
+                  if (sensor.type == Sensor.TYPE_MAGNETIC_FIELD || sensor.type == Sensor.TYPE_MAGNETIC_FIELD_UNCALIBRATED) {
+                      accuracy = acc
+                  }
               }
 
               override fun onSensorChanged(e: SensorEvent) {
@@ -586,7 +943,24 @@ jobs:
                           }
                       }
 
-                      Sensor.TYPE_MAGNETIC_FIELD -> onMag(e.values[0], e.values[1], e.values[2], e.timestamp)
+                      Sensor.TYPE_MAGNETIC_FIELD, Sensor.TYPE_MAGNETIC_FIELD_UNCALIBRATED -> {
+                          val v = e.values
+                          val rx = v[0]
+                          val ry = v[1]
+                          val rz = v[2]
+                          // Androids Schätzung des Eigenfelds (nur bei Rohdaten vorhanden)
+                          val isRaw = e.sensor.type == Sensor.TYPE_MAGNETIC_FIELD_UNCALIBRATED && v.size >= 6
+                          val ax = if (isRaw) rx - v[3] else rx
+                          val ay = if (isRaw) ry - v[4] else ry
+                          val az = if (isRaw) rz - v[5] else rz
+                          if (calibrating) collectCal(rx, ry, rz, sqrt(ax * ax + ay * ay + az * az), e.timestamp)
+                          val c = cal
+                          if (c != null) {
+                              onMag((rx - c.cx) * c.sx, (ry - c.cy) * c.sy, (rz - c.cz) * c.sz, e.timestamp)
+                          } else {
+                              onMag(ax, ay, az, e.timestamp)
+                          }
+                      }
                   }
               }
 
@@ -739,6 +1113,13 @@ jobs:
                       domAmp = domAmp,
                       recording = writer != null,
                       recordedSamples = recCount,
+                      calibrating = calibrating,
+                      calProgress = calProgress,
+                      calCoverage = calCoverage.copyOf(),
+                      calMessage = calMessage,
+                      hasOwnCal = cal != null,
+                      calRms = cal?.rms ?: 0f,
+                      usingRaw = magRaw != null,
                   )
               }
 
@@ -756,6 +1137,9 @@ jobs:
                   private const val PLOT_SAMPLES = 800
                   private const val FFT_SIZE = 256
                   private const val ZERO_SAMPLES = 40
+                  private const val CAL_MAX = 6000
+                  private const val CAL_MIN_S = 8f
+                  private const val CAL_MAX_S = 40f
               }
           }
           MAGNETSCAN_EOF
@@ -1264,7 +1648,7 @@ jobs:
                                       )
                                       1 -> ScopeScreen(st)
                                       2 -> SpectrumScreen(st)
-                                      else -> SensorScreen(engine.info, st)
+                                      else -> SensorScreen(engine.info, st) { engine.clearCalibration() }
                                   }
                               }
                           }
@@ -1393,7 +1777,35 @@ jobs:
                       )
                   }
 
-                  if (st.accuracy <= SensorManager.SENSOR_STATUS_ACCURACY_LOW) {
+                  if (st.calibrating) {
+                      CalibrationPanel(st) { engine.cancelCalibration() }
+                  }
+
+                  st.calMessage?.let { msg ->
+                      GlassPanel(Modifier.fillMaxWidth()) {
+                          Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                              Text(msg, color = Color.White, fontSize = 15.sp, lineHeight = 21.sp)
+                              GlassChip("OK") { engine.dismissCalMessage() }
+                          }
+                      }
+                  }
+
+                  if (!st.hasOwnCal && !st.calibrating && st.calMessage == null) {
+                      GlassPanel(Modifier.fillMaxWidth()) {
+                          Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                              Text(
+                                  "Tipp: Ändert sich der Wert schon beim Drehen? Dann einmal kalibrieren – " +
+                                      "danach bleibt die Anzeige beim Drehen fast ruhig.",
+                                  color = TextDim,
+                                  fontSize = 13.sp,
+                                  lineHeight = 19.sp,
+                              )
+                              GlassChip("◉ Jetzt kalibrieren", accent = Amber) { engine.startCalibration() }
+                          }
+                      }
+                  }
+
+                  if (!st.hasOwnCal && st.accuracy <= SensorManager.SENSOR_STATUS_ACCURACY_LOW) {
                       GlassPanel(Modifier.fillMaxWidth()) {
                           Text(
                               "⚠ Sensor ungenau – bewege das Handy ein paar Mal in Form einer 8.",
@@ -1421,6 +1833,9 @@ jobs:
 
                   FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                       GlassChip("⟲ Nullen", active = st.zeroing) { engine.zero() }
+                      GlassChip("◉ Kalibrieren", active = st.calibrating, accent = Amber) {
+                          if (st.calibrating) engine.cancelCalibration() else engine.startCalibration()
+                      }
                       GlassChip(if (toneOn) "♪ Ton an" else "♪ Ton aus", active = toneOn) { onTone(!toneOn) }
                       GlassChip(if (vibOn) "≋ Vibration an" else "≋ Vibration aus", active = vibOn) { onVib(!vibOn) }
                   }
@@ -1507,6 +1922,51 @@ jobs:
                       modifier = Modifier.fillMaxWidth(),
                   ) {
                       if (st.recording) engine.stopRecording(onShare) else engine.startRecording()
+                  }
+              }
+          }
+
+          @Composable
+          private fun CalibrationPanel(st: MagnetState, onCancel: () -> Unit) {
+              GlassPanel(Modifier.fillMaxWidth()) {
+                  Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                      SectionTitle("Kalibrierung läuft – ${(st.calProgress * 100).toInt()} %")
+                      Text(
+                          "Drehe das Handy langsam in ALLE Richtungen: Bildschirm nach oben und unten, " +
+                              "hochkant, quer, auf den Kopf – wie beim Zeichnen einer 8 in der Luft. " +
+                              "Halte dabei Abstand zu Metall, Magneten und Laptops. " +
+                              "S Pen im Handy lassen, magnetische Hülle abnehmen.",
+                          color = TextDim,
+                          fontSize = 13.sp,
+                          lineHeight = 19.sp,
+                      )
+                      Bar("Gesamt", st.calProgress, Amber)
+                      Bar("Achse X", st.calCoverage.getOrElse(0) { 0f }, Cyan)
+                      Bar("Achse Y", st.calCoverage.getOrElse(1) { 0f }, Magenta)
+                      Bar("Achse Z", st.calCoverage.getOrElse(2) { 0f }, Violet)
+                      GlassChip("Abbrechen", onClick = onCancel)
+                  }
+              }
+          }
+
+          @Composable
+          private fun Bar(label: String, value: Float, color: Color) {
+              Row(verticalAlignment = Alignment.CenterVertically) {
+                  Text(label, color = TextDim, fontSize = 12.sp, modifier = Modifier.width(64.dp))
+                  Box(
+                      Modifier
+                          .weight(1f)
+                          .height(10.dp)
+                          .clip(RoundedCornerShape(5.dp))
+                          .background(Color.White.copy(alpha = 0.10f)),
+                  ) {
+                      Box(
+                          Modifier
+                              .fillMaxHeight()
+                              .fillMaxWidth(value.coerceIn(0f, 1f))
+                              .clip(RoundedCornerShape(5.dp))
+                              .background(color),
+                      )
                   }
               }
           }
@@ -1647,7 +2107,7 @@ jobs:
           // ---------------------------------------------------------------- Sensor-Info
 
           @Composable
-          private fun SensorScreen(info: SensorInfo?, st: MagnetState) {
+          private fun SensorScreen(info: SensorInfo?, st: MagnetState, onClearCal: () -> Unit) {
               ScreenColumn {
                   Header("Sensor", "Was in deinem Handy steckt")
                   if (info != null) {
@@ -1662,8 +2122,31 @@ jobs:
                               InfoRow("Stromverbrauch", String.format(Locale.GERMANY, "%.2f mA", info.powerMa))
                               InfoRow("Puffer (FIFO)", "${info.fifoMax} Werte")
                               InfoRow("Gyroskop-Lage", if (info.hasGameRotation) "vorhanden" else "fehlt")
-                              InfoRow("Genauigkeit", accuracyText(st.accuracy))
+                              InfoRow("Datenquelle", if (st.usingRaw) "Rohdaten (unkalibriert)" else "Android-kalibriert")
+                              InfoRow(
+                                  "Eigene Kalibrierung",
+                                  if (st.hasOwnCal) String.format(Locale.GERMANY, "aktiv (± %.1f µT)", st.calRms) else "keine",
+                              )
+                              if (!st.hasOwnCal) InfoRow("Android-Genauigkeit", accuracyText(st.accuracy))
                           }
+                      }
+                  }
+                  if (st.hasOwnCal) {
+                      GlassChip("Eigene Kalibrierung löschen", accent = Magenta) { onClearCal() }
+                  }
+                  GlassPanel(Modifier.fillMaxWidth()) {
+                      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                          SectionTitle("Warum sich der Wert beim Drehen ändert")
+                          Text(
+                              "Das Handy ist selbst ein bisschen magnetisch (Lautsprecher, Vibrationsmotor, Kamera, " +
+                                  "S Pen) und seine Metallteile verzerren das Erdfeld. Die Kalibrierung misst das und " +
+                                  "rechnet es heraus. Ein Rest von 1–3 µT ist normales Sensorrauschen. " +
+                                  "Wichtig: Magnetische Hüllen, Ringhalter und ein herausgezogener S Pen verändern das " +
+                                  "Eigenfeld – dann neu kalibrieren.",
+                              color = TextDim,
+                              fontSize = 13.sp,
+                              lineHeight = 19.sp,
+                          )
                       }
                   }
                   GlassPanel(Modifier.fillMaxWidth()) {
@@ -1714,131 +2197,38 @@ jobs:
           }
           MAGNETSCAN_EOF
 
-          mkdir -p app/src/main/java/de/magnetscan/audio
-          cat > app/src/main/java/de/magnetscan/audio/ToneFeedback.kt <<'MAGNETSCAN_EOF'
-          package de.magnetscan.audio
-
-          import android.media.AudioAttributes
-          import android.media.AudioFormat
-          import android.media.AudioTrack
-          import kotlin.math.PI
-          import kotlin.math.max
-          import kotlin.math.sin
-
-          /**
-           * Detektor-Ton: Tonhöhe und Pulsrate steigen mit der Signalstärke.
-           * Wird nur aus dem Haupt-Thread gesteuert.
-           */
-          class ToneFeedback {
-
-              /** 0..1, wird ständig aus der Oberfläche gesetzt. */
-              @Volatile
-              var level: Float = 0f
-
-              var enabled: Boolean = false
-                  set(value) {
-                      field = value
-                      if (value && !paused) startThread() else stopThread()
-                  }
-
-              private var paused = false
-
-              @Volatile
-              private var running = false
-              private var thread: Thread? = null
-
-              fun pause() {
-                  paused = true
-                  stopThread()
-              }
-
-              fun resume() {
-                  paused = false
-                  if (enabled) startThread()
-              }
-
-              private fun startThread() {
-                  if (thread != null) return
-                  running = true
-                  thread = Thread({ loop() }, "detector-tone").apply {
-                      priority = Thread.MAX_PRIORITY
-                      start()
-                  }
-              }
-
-              private fun stopThread() {
-                  running = false
-                  thread?.join(300)
-                  thread = null
-              }
-
-              private fun loop() {
-                  val sr = 44100
-                  val minBuf = AudioTrack.getMinBufferSize(sr, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
-                  val track = try {
-                      AudioTrack.Builder()
-                          .setAudioAttributes(
-                              AudioAttributes.Builder()
-                                  .setUsage(AudioAttributes.USAGE_MEDIA)
-                                  .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                                  .build(),
-                          )
-                          .setAudioFormat(
-                              AudioFormat.Builder()
-                                  .setSampleRate(sr)
-                                  .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                                  .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                                  .build(),
-                          )
-                          .setBufferSizeInBytes(max(minBuf, 4096))
-                          .setTransferMode(AudioTrack.MODE_STREAM)
-                          .build()
-                  } catch (e: Exception) {
-                      return
-                  }
-
-                  val buf = ShortArray(512)
-                  var phase = 0.0
-                  var pulse = 0.0
-                  var amp = 0.0
-                  var freq = 200.0
-                  try {
-                      track.play()
-                      while (running) {
-                          val l = level.coerceIn(0f, 1f).toDouble()
-                          val targetAmp = if (l < 0.03) 0.0 else 0.15 + 0.55 * l
-                          val targetFreq = 220.0 + 1500.0 * l
-                          val pulseRate = 2.0 + 16.0 * l
-                          for (i in buf.indices) {
-                              amp += (targetAmp - amp) * 0.002
-                              freq += (targetFreq - freq) * 0.002
-                              phase += 2.0 * PI * freq / sr
-                              if (phase > 2.0 * PI) phase -= 2.0 * PI
-                              pulse += 2.0 * PI * pulseRate / sr
-                              if (pulse > 2.0 * PI) pulse -= 2.0 * PI
-                              val gate = 0.55 + 0.45 * sin(pulse)
-                              buf[i] = (sin(phase) * amp * gate * 26000.0).toInt().toShort()
-                          }
-                          track.write(buf, 0, buf.size)
-                      }
-                  } catch (_: Exception) {
-                  } finally {
-                      try {
-                          track.stop()
-                      } catch (_: Exception) {
-                      }
-                      track.release()
-                  }
-              }
-          }
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ic_launcher_background.xml <<'MAGNETSCAN_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:aapt="http://schemas.android.com/aapt"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <path android:pathData="M0,0h108v108h-108z">
+                  <aapt:attr name="android:fillColor">
+                      <gradient android:type="linear"
+                          android:startX="0" android:startY="0" android:endX="108" android:endY="108"
+                          android:startColor="#FF1A1F5C" android:endColor="#FF05060F" />
+                  </aapt:attr>
+              </path>
+          </vector>
           MAGNETSCAN_EOF
 
-          mkdir -p app/src/main/res/xml
-          cat > app/src/main/res/xml/file_paths.xml <<'MAGNETSCAN_EOF'
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ic_launcher_foreground.xml <<'MAGNETSCAN_EOF'
           <?xml version="1.0" encoding="utf-8"?>
-          <paths>
-              <cache-path name="recordings" path="recordings/" />
-          </paths>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <!-- Glasring -->
+              <path android:strokeColor="#664DE8FF" android:strokeWidth="2"
+                  android:pathData="M54,30a24,24 0,1 1,0 48a24,24 0,1 1,0 -48z" />
+              <!-- Hufeisenmagnet -->
+              <path android:strokeColor="#FF4DE8FF" android:strokeWidth="7" android:strokeLineCap="butt"
+                  android:pathData="M42,40 L42,56 A12,12 0,0 0 66,56 L66,40" />
+              <path android:fillColor="#FFFF4DB8" android:pathData="M38.5,36h7v7h-7z" />
+              <path android:fillColor="#FFFFFFFF" android:pathData="M62.5,36h7v7h-7z" />
+          </vector>
           MAGNETSCAN_EOF
 
           mkdir -p app/src/main/res/mipmap-anydpi-v26
@@ -1875,38 +2265,12 @@ jobs:
           </resources>
           MAGNETSCAN_EOF
 
-          mkdir -p app/src/main/res/drawable
-          cat > app/src/main/res/drawable/ic_launcher_background.xml <<'MAGNETSCAN_EOF'
+          mkdir -p app/src/main/res/xml
+          cat > app/src/main/res/xml/file_paths.xml <<'MAGNETSCAN_EOF'
           <?xml version="1.0" encoding="utf-8"?>
-          <vector xmlns:android="http://schemas.android.com/apk/res/android"
-              xmlns:aapt="http://schemas.android.com/aapt"
-              android:width="108dp" android:height="108dp"
-              android:viewportWidth="108" android:viewportHeight="108">
-              <path android:pathData="M0,0h108v108h-108z">
-                  <aapt:attr name="android:fillColor">
-                      <gradient android:type="linear"
-                          android:startX="0" android:startY="0" android:endX="108" android:endY="108"
-                          android:startColor="#FF1A1F5C" android:endColor="#FF05060F" />
-                  </aapt:attr>
-              </path>
-          </vector>
-          MAGNETSCAN_EOF
-
-          mkdir -p app/src/main/res/drawable
-          cat > app/src/main/res/drawable/ic_launcher_foreground.xml <<'MAGNETSCAN_EOF'
-          <?xml version="1.0" encoding="utf-8"?>
-          <vector xmlns:android="http://schemas.android.com/apk/res/android"
-              android:width="108dp" android:height="108dp"
-              android:viewportWidth="108" android:viewportHeight="108">
-              <!-- Glasring -->
-              <path android:strokeColor="#664DE8FF" android:strokeWidth="2"
-                  android:pathData="M54,30a24,24 0,1 1,0 48a24,24 0,1 1,0 -48z" />
-              <!-- Hufeisenmagnet -->
-              <path android:strokeColor="#FF4DE8FF" android:strokeWidth="7" android:strokeLineCap="butt"
-                  android:pathData="M42,40 L42,56 A12,12 0,0 0 66,56 L66,40" />
-              <path android:fillColor="#FFFF4DB8" android:pathData="M38.5,36h7v7h-7z" />
-              <path android:fillColor="#FFFFFFFF" android:pathData="M62.5,36h7v7h-7z" />
-          </vector>
+          <paths>
+              <cache-path name="recordings" path="recordings/" />
+          </paths>
           MAGNETSCAN_EOF
 
       - name: APK bauen

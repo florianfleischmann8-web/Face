@@ -1,7 +1,7 @@
-# Marktkasse – baut automatisch eine Android-APK.
-# Ablage im Repo: .github/workflows/build.yml
-# Fertige APK: Actions-Tab > letzter Lauf > Artifacts > "Marktkasse-APK"
-name: Build Marktkasse APK
+# MagnetScan – komplette App in einer Datei.
+# Ablage im GitHub-Repository unter: .github/workflows/build.yml
+# Die fertige APK gibt es danach unter "Actions" -> letzter Lauf -> "Artifacts".
+name: MagnetScan APK bauen
 
 on:
   push:
@@ -11,880 +11,1910 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Java 17
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Android SDK (vorinstalliert) vorbereiten
-        run: |
-          SDK="$ANDROID_HOME"; [ -n "$SDK" ] || SDK="$ANDROID_SDK_ROOT"
-          echo "SDK: $SDK"
-          SM="$SDK/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -x "$SM" ]; then SM="$(ls -d $SDK/cmdline-tools/*/bin/sdkmanager | head -n1 || true)"; fi
-          yes | "$SM" --licenses > /dev/null || true
-          "$SM" "platforms;android-34" "build-tools;34.0.0" > /dev/null || true
-
-      - name: Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.7'
+          gradle-version: '8.11.1'
 
-      - name: Android-Projekt erzeugen
+      - name: Projektdateien erzeugen
+        shell: bash
         run: |
-          mkdir -p app/src/main/java/de/markt/kasse app/src/main/res/values app/src/main/res/mipmap-anydpi-v26 app/src/main/res/drawable app/src/main/assets
-          cat > settings.gradle << 'EOF'
+          set -e
+          mkdir -p MagnetScan && cd MagnetScan
+          cat > settings.gradle.kts <<'MAGNETSCAN_EOF'
           pluginManagement {
-              repositories { google(); mavenCentral(); gradlePluginPortal() }
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
           }
           dependencyResolutionManagement {
-              repositories { google(); mavenCentral() }
-          }
-          rootProject.name = "Marktkasse"
-          include ':app'
-          EOF
-          cat > build.gradle << 'EOF'
-          plugins {
-              id 'com.android.application' version '8.5.2' apply false
-          }
-          EOF
-          cat > gradle.properties << 'EOF'
-          org.gradle.jvmargs=-Xmx2048m
-          android.useAndroidX=true
-          EOF
-          cat > app/build.gradle << 'EOF'
-          plugins {
-              id 'com.android.application'
-          }
-          android {
-              namespace 'de.markt.kasse'
-              compileSdk 34
-              defaultConfig {
-                  applicationId 'de.markt.kasse'
-                  minSdk 26
-                  targetSdk 34
-                  versionCode 1
-                  versionName '1.0'
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
               }
+          }
+          rootProject.name = "MagnetScan"
+          include(":app")
+          MAGNETSCAN_EOF
+
+          cat > build.gradle.kts <<'MAGNETSCAN_EOF'
+          plugins {
+              id("com.android.application") version "8.7.3" apply false
+              id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+              id("org.jetbrains.kotlin.plugin.compose") version "2.0.21" apply false
+          }
+          MAGNETSCAN_EOF
+
+          cat > gradle.properties <<'MAGNETSCAN_EOF'
+          org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          kotlin.code.style=official
+          MAGNETSCAN_EOF
+
+          mkdir -p app
+          cat > app/build.gradle.kts <<'MAGNETSCAN_EOF'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+              id("org.jetbrains.kotlin.plugin.compose")
+          }
+
+          android {
+              namespace = "de.magnetscan"
+              compileSdk = 35
+
+              defaultConfig {
+                  applicationId = "de.magnetscan"
+                  minSdk = 26
+                  targetSdk = 35
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
               buildTypes {
-                  release { minifyEnabled false }
+                  release {
+                      isMinifyEnabled = false
+                  }
               }
               compileOptions {
-                  sourceCompatibility JavaVersion.VERSION_17
-                  targetCompatibility JavaVersion.VERSION_17
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+              buildFeatures {
+                  compose = true
               }
           }
-          EOF
-          cat > app/src/main/AndroidManifest.xml << 'EOF'
+
+          dependencies {
+              val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
+              implementation(composeBom)
+              implementation("androidx.core:core-ktx:1.15.0")
+              implementation("androidx.activity:activity-compose:1.9.3")
+              implementation("androidx.compose.ui:ui")
+              implementation("androidx.compose.foundation:foundation")
+              implementation("androidx.compose.material3:material3")
+          }
+          MAGNETSCAN_EOF
+
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'MAGNETSCAN_EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <!-- Erlaubt Messraten über 200 Hz (Android 12+). Keine Abfrage beim Nutzer nötig. -->
+              <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
+              <uses-permission android:name="android.permission.VIBRATE" />
+
+              <uses-feature android:name="android.hardware.sensor.compass" android:required="true" />
+
               <application
-                  android:label="Marktkasse"
+                  android:allowBackup="true"
                   android:icon="@mipmap/ic_launcher"
                   android:roundIcon="@mipmap/ic_launcher"
-                  android:theme="@style/AppTheme"
-                  android:allowBackup="true">
+                  android:label="@string/app_name"
+                  android:theme="@style/Theme.MagnetScan">
+
                   <activity
                       android:name=".MainActivity"
                       android:exported="true"
                       android:screenOrientation="portrait"
-                      android:configChanges="orientation|screenSize|keyboardHidden|uiMode"
                       android:windowSoftInputMode="adjustResize">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
                       </intent-filter>
                   </activity>
+
+                  <provider
+                      android:name="androidx.core.content.FileProvider"
+                      android:authorities="${applicationId}.files"
+                      android:exported="false"
+                      android:grantUriPermissions="true">
+                      <meta-data
+                          android:name="android.support.FILE_PROVIDER_PATHS"
+                          android:resource="@xml/file_paths" />
+                  </provider>
               </application>
           </manifest>
-          EOF
-          cat > app/src/main/java/de/markt/kasse/MainActivity.java << 'EOF'
-          package de.markt.kasse;
+          MAGNETSCAN_EOF
 
-          import android.app.Activity;
-          import android.content.Intent;
-          import android.graphics.Color;
-          import android.os.Bundle;
-          import android.view.HapticFeedbackConstants;
-          import android.view.WindowManager;
-          import android.webkit.JavascriptInterface;
-          import android.webkit.WebSettings;
-          import android.webkit.WebView;
-          import android.webkit.WebViewClient;
+          mkdir -p app/src/main/java/de/magnetscan
+          cat > app/src/main/java/de/magnetscan/MainActivity.kt <<'MAGNETSCAN_EOF'
+          package de.magnetscan
 
-          public class MainActivity extends Activity {
-              private WebView web;
+          import android.os.Bundle
+          import android.view.WindowManager
+          import androidx.activity.ComponentActivity
+          import androidx.activity.SystemBarStyle
+          import androidx.activity.compose.setContent
+          import androidx.activity.enableEdgeToEdge
+          import de.magnetscan.audio.ToneFeedback
+          import de.magnetscan.sensor.MagnetEngine
+          import de.magnetscan.ui.MagnetApp
 
-              @Override
-              protected void onCreate(Bundle savedInstanceState) {
-                  super.onCreate(savedInstanceState);
-                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                  getWindow().setStatusBarColor(Color.parseColor("#0A1A13"));
-                  getWindow().setNavigationBarColor(Color.parseColor("#0A1A13"));
-                  web = new WebView(this);
-                  web.setBackgroundColor(Color.parseColor("#07120D"));
-                  WebSettings s = web.getSettings();
-                  s.setJavaScriptEnabled(true);
-                  s.setDomStorageEnabled(true);
-                  s.setAllowFileAccess(true);
-                  s.setTextZoom(100);
-                  web.setOverScrollMode(WebView.OVER_SCROLL_NEVER);
-                  web.setWebViewClient(new WebViewClient());
-                  web.addJavascriptInterface(new Bridge(), "Android");
-                  setContentView(web);
-                  web.loadUrl("file:///android_asset/index.html");
+          class MainActivity : ComponentActivity() {
+
+              private lateinit var engine: MagnetEngine
+              private val tone = ToneFeedback()
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  enableEdgeToEdge(
+                      statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+                      navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+                  )
+                  super.onCreate(savedInstanceState)
+                  window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                  engine = MagnetEngine(applicationContext)
+                  setContent { MagnetApp(engine, tone) }
               }
 
-              @Override
-              public void onBackPressed() {
-                  web.evaluateJavascript("window.handleBack ? handleBack() : false", value -> {
-                      if (!"true".equals(value)) finish();
-                  });
+              override fun onResume() {
+                  super.onResume()
+                  engine.start()
+                  tone.resume()
               }
 
-              public class Bridge {
-                  @JavascriptInterface
-                  public void share(final String text, final String title) {
-                      runOnUiThread(() -> {
-                          Intent i = new Intent(Intent.ACTION_SEND);
-                          i.setType("text/plain");
-                          i.putExtra(Intent.EXTRA_SUBJECT, title);
-                          i.putExtra(Intent.EXTRA_TEXT, text);
-                          startActivity(Intent.createChooser(i, title));
-                      });
+              override fun onPause() {
+                  tone.pause()
+                  engine.stop()
+                  super.onPause()
+              }
+          }
+          MAGNETSCAN_EOF
+
+          mkdir -p app/src/main/java/de/magnetscan/sensor
+          cat > app/src/main/java/de/magnetscan/sensor/Fft.kt <<'MAGNETSCAN_EOF'
+          package de.magnetscan.sensor
+
+          import kotlin.math.PI
+          import kotlin.math.cos
+          import kotlin.math.hypot
+          import kotlin.math.sin
+
+          /** Radix-2-FFT mit Hann-Fenster. Liefert Amplituden in derselben Einheit wie das Eingangssignal. */
+          class Fft(val size: Int) {
+              init {
+                  require(size >= 2 && (size and (size - 1)) == 0) { "Größe muss eine Zweierpotenz sein" }
+              }
+
+              private val window = DoubleArray(size) { i -> 0.5 - 0.5 * cos(2.0 * PI * i / (size - 1)) }
+              private val windowSum = window.sum()
+              private val re = DoubleArray(size)
+              private val im = DoubleArray(size)
+
+              fun amplitudeSpectrum(input: FloatArray): FloatArray {
+                  require(input.size == size)
+                  val mean = input.average()
+                  for (i in 0 until size) {
+                      re[i] = (input[i] - mean) * window[i]
+                      im[i] = 0.0
                   }
+                  transform()
+                  return FloatArray(size / 2) { k -> (2.0 * hypot(re[k], im[k]) / windowSum).toFloat() }
+              }
 
-                  @JavascriptInterface
-                  public void haptic() {
-                      runOnUiThread(() -> web.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY));
+              private fun transform() {
+                  var j = 0
+                  for (i in 1 until size) {
+                      var bit = size shr 1
+                      while ((j and bit) != 0) {
+                          j = j xor bit
+                          bit = bit shr 1
+                      }
+                      j = j xor bit
+                      if (i < j) {
+                          val tr = re[i]; re[i] = re[j]; re[j] = tr
+                          val ti = im[i]; im[i] = im[j]; im[j] = ti
+                      }
+                  }
+                  var len = 2
+                  while (len <= size) {
+                      val half = len / 2
+                      val ang = -2.0 * PI / len
+                      val wr = cos(ang)
+                      val wi = sin(ang)
+                      var i = 0
+                      while (i < size) {
+                          var cr = 1.0
+                          var ci = 0.0
+                          for (k in 0 until half) {
+                              val a = i + k
+                              val b = a + half
+                              val vr = re[b] * cr - im[b] * ci
+                              val vi = re[b] * ci + im[b] * cr
+                              re[b] = re[a] - vr
+                              im[b] = im[a] - vi
+                              re[a] += vr
+                              im[a] += vi
+                              val ncr = cr * wr - ci * wi
+                              ci = cr * wi + ci * wr
+                              cr = ncr
+                          }
+                          i += len
+                      }
+                      len = len shl 1
                   }
               }
           }
-          EOF
-          cat > app/src/main/res/values/styles.xml << 'EOF'
+          MAGNETSCAN_EOF
+
+          mkdir -p app/src/main/java/de/magnetscan/sensor
+          cat > app/src/main/java/de/magnetscan/sensor/MagnetEngine.kt <<'MAGNETSCAN_EOF'
+          package de.magnetscan.sensor
+
+          import android.content.Context
+          import android.hardware.Sensor
+          import android.hardware.SensorEvent
+          import android.hardware.SensorEventListener
+          import android.hardware.SensorManager
+          import android.os.Handler
+          import android.os.HandlerThread
+          import android.os.Looper
+          import android.os.Process
+          import kotlinx.coroutines.flow.MutableStateFlow
+          import kotlinx.coroutines.flow.StateFlow
+          import kotlinx.coroutines.flow.asStateFlow
+          import java.io.BufferedWriter
+          import java.io.File
+          import java.io.FileWriter
+          import java.io.IOException
+          import java.text.SimpleDateFormat
+          import java.util.Date
+          import java.util.Locale
+          import kotlin.math.abs
+          import kotlin.math.ceil
+          import kotlin.math.exp
+          import kotlin.math.max
+          import kotlin.math.sqrt
+
+          /** Wie das Erdmagnetfeld herausgerechnet wird. */
+          enum class DetectMode {
+              /** 3D: Feld wird mit dem Gyroskop in Weltkoordinaten gedreht, das Erdfeld-Vektor wird abgezogen. */
+              VECTOR,
+
+              /** Nur Feldstärke (Betrag) minus Erdfeld-Stärke. Unabhängig von der Haltung, aber weniger empfindlich. */
+              MAGNITUDE,
+          }
+
+          class SensorInfo(
+              val name: String,
+              val vendor: String,
+              val maxRangeUt: Float,
+              val resolutionUt: Float,
+              val minDelayUs: Int,
+              val powerMa: Float,
+              val fifoMax: Int,
+              val hasUncalibrated: Boolean,
+              val hasGameRotation: Boolean,
+          ) {
+              val maxRateHz: Float get() = if (minDelayUs > 0) 1_000_000f / minDelayUs else 0f
+          }
+
+          /** Ein Schnappschuss für die Oberfläche (ca. 30x pro Sekunde). */
+          class MagnetState(
+              val running: Boolean = false,
+              val x: Float = 0f,
+              val y: Float = 0f,
+              val z: Float = 0f,
+              val magnitude: Float = 0f,
+              /** Abweichung vom Erdfeld in µT (geglättet) – das eigentliche Detektor-Signal. */
+              val anomaly: Float = 0f,
+              /** Richtung der Abweichung in Handy-Koordinaten (µT). */
+              val dirX: Float = 0f,
+              val dirY: Float = 0f,
+              val dirZ: Float = 0f,
+              val peak: Float = 0f,
+              val sampleRate: Float = 0f,
+              val accuracy: Int = SensorManager.SENSOR_STATUS_ACCURACY_HIGH,
+              val baselineReady: Boolean = false,
+              val zeroing: Boolean = false,
+              val vectorActive: Boolean = false,
+              val earthField: Float = 0f,
+              val histX: FloatArray = FloatArray(0),
+              val histY: FloatArray = FloatArray(0),
+              val histZ: FloatArray = FloatArray(0),
+              val histM: FloatArray = FloatArray(0),
+              val histA: FloatArray = FloatArray(0),
+              val spectrum: FloatArray = FloatArray(0),
+              val spectrumDf: Float = 0f,
+              val humAmp: Float = 0f,
+              val humFreq: Float = 50f,
+              val domFreq: Float = 0f,
+              val domAmp: Float = 0f,
+              val recording: Boolean = false,
+              val recordedSamples: Int = 0,
+          )
+
+          /** Einfacher Ringpuffer für Float-Werte. */
+          private class Ring(val size: Int) {
+              private val data = FloatArray(size)
+              private var pos = 0
+              var count = 0
+                  private set
+
+              fun add(v: Float) {
+                  data[pos] = v
+                  pos = (pos + 1) % size
+                  if (count < size) count++
+              }
+
+              fun clear() {
+                  pos = 0
+                  count = 0
+              }
+
+              /** Die letzten [n] Werte in zeitlicher Reihenfolge. */
+              fun last(n: Int): FloatArray {
+                  val m = minOf(n, count)
+                  val out = FloatArray(m)
+                  var idx = (pos - m + size) % size
+                  for (i in 0 until m) {
+                      out[i] = data[idx]
+                      idx = (idx + 1) % size
+                  }
+                  return out
+              }
+          }
+
+          class MagnetEngine(context: Context) : SensorEventListener {
+
+              private val sm = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+              private val mag: Sensor? = sm.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
+              private val rot: Sensor? = sm.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+              private val recDir = File(context.cacheDir, "recordings")
+              private val mainHandler = Handler(Looper.getMainLooper())
+
+              val info: SensorInfo? = mag?.let { s ->
+                  SensorInfo(
+                      name = s.name,
+                      vendor = s.vendor,
+                      maxRangeUt = s.maximumRange,
+                      resolutionUt = s.resolution,
+                      minDelayUs = s.minDelay,
+                      powerMa = s.power,
+                      fifoMax = s.fifoMaxEventCount,
+                      hasUncalibrated = sm.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD_UNCALIBRATED) != null,
+                      hasGameRotation = rot != null,
+                  )
+              }
+
+              @Volatile
+              var mode: DetectMode = DetectMode.VECTOR
+                  set(value) {
+                      field = value
+                      zero()
+                  }
+
+              @Volatile
+              var autoTrack: Boolean = false
+
+              /** Abtastperiode in µs. 5000 = 200 Hz, 0 = so schnell wie möglich. */
+              var samplingPeriodUs: Int = 5000
+                  private set
+
+              private val _state = MutableStateFlow(MagnetState())
+              val state: StateFlow<MagnetState> = _state.asStateFlow()
+
+              private var thread: HandlerThread? = null
+              private var handler: Handler? = null
+
+              // ---- Verarbeitungszustand (nur im Sensor-Thread benutzt) ----
+              private val rotM = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
+              private var rotAvailable = false
+              private val baseW = FloatArray(3)
+              private val baseB = FloatArray(3)
+              private var baseM = 0f
+              private var hasBase = false
+              private var zeroRemaining = 0
+              private val accW = DoubleArray(3)
+              private val accB = DoubleArray(3)
+              private var accM = 0.0
+              private var accN = 0
+
+              private val hx = Ring(HIST)
+              private val hy = Ring(HIST)
+              private val hz = Ring(HIST)
+              private val hm = Ring(HIST)
+              private val ha = Ring(HIST)
+
+              private var smooth = 0f
+              private var peak = 0f
+              private var dirX = 0f
+              private var dirY = 0f
+              private var dirZ = 0f
+              private var lastTs = 0L
+              private var lastPublishTs = 0L
+              private var rateWindowStart = 0L
+              private var rateCount = 0
+              private var rate = 0f
+              private var accuracy = SensorManager.SENSOR_STATUS_ACCURACY_HIGH
+
+              private var writer: BufferedWriter? = null
+              private var recFile: File? = null
+              private var recStartTs = 0L
+              private var recCount = 0
+
+              private val fft = Fft(FFT_SIZE)
+
+              val available: Boolean get() = mag != null
+
+              fun start() {
+                  val sensor = mag ?: return
+                  if (thread != null) return
+                  val t = HandlerThread("magnet-sensor", Process.THREAD_PRIORITY_URGENT_DISPLAY)
+                  t.start()
+                  val h = Handler(t.looper)
+                  thread = t
+                  handler = h
+                  h.post { resetProcessing() }
+                  sm.registerListener(this, sensor, samplingPeriodUs, h)
+                  rot?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME, h) }
+              }
+
+              fun stop() {
+                  val t = thread ?: return
+                  sm.unregisterListener(this)
+                  handler?.post {
+                      closeRecording()
+                      _state.value = MagnetState(running = false)
+                  }
+                  t.quitSafely()
+                  thread = null
+                  handler = null
+              }
+
+              fun setSamplingPeriod(us: Int) {
+                  if (us == samplingPeriodUs) return
+                  samplingPeriodUs = us
+                  if (thread != null) {
+                      stop()
+                      start()
+                  }
+              }
+
+              /** Aktuelles Feld als "Null" (Erdfeld + Umgebung) übernehmen. */
+              fun zero() {
+                  handler?.post { beginZero() }
+              }
+
+              fun resetPeak() {
+                  handler?.post { peak = 0f }
+              }
+
+              fun startRecording() {
+                  handler?.post {
+                      if (writer != null) return@post
+                      try {
+                          recDir.mkdirs()
+                          val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+                          val f = File(recDir, "magnetscan_$stamp.csv")
+                          val w = BufferedWriter(FileWriter(f))
+                          w.write("zeit_s,x_uT,y_uT,z_uT,betrag_uT,abweichung_uT\n")
+                          writer = w
+                          recFile = f
+                          recStartTs = 0L
+                          recCount = 0
+                      } catch (e: IOException) {
+                          writer = null
+                      }
+                  }
+              }
+
+              /** Beendet die Aufnahme; [onDone] bekommt die CSV-Datei im Haupt-Thread. */
+              fun stopRecording(onDone: (File) -> Unit) {
+                  handler?.post {
+                      val f = closeRecording()
+                      if (f != null) mainHandler.post { onDone(f) }
+                  }
+              }
+
+              private fun closeRecording(): File? {
+                  val w = writer ?: return null
+                  try {
+                      w.flush()
+                      w.close()
+                  } catch (_: IOException) {
+                  }
+                  writer = null
+                  return recFile
+              }
+
+              private fun resetProcessing() {
+                  rotAvailable = false
+                  rotM.fill(0f); rotM[0] = 1f; rotM[4] = 1f; rotM[8] = 1f
+                  hasBase = false
+                  hx.clear(); hy.clear(); hz.clear(); hm.clear(); ha.clear()
+                  smooth = 0f
+                  peak = 0f
+                  lastTs = 0L
+                  lastPublishTs = 0L
+                  rateWindowStart = 0L
+                  rateCount = 0
+                  rate = 0f
+                  beginZero()
+              }
+
+              private fun beginZero() {
+                  zeroRemaining = ZERO_SAMPLES
+                  accW.fill(0.0); accB.fill(0.0); accM = 0.0; accN = 0
+              }
+
+              override fun onAccuracyChanged(sensor: Sensor, acc: Int) {
+                  if (sensor.type == Sensor.TYPE_MAGNETIC_FIELD) accuracy = acc
+              }
+
+              override fun onSensorChanged(e: SensorEvent) {
+                  when (e.sensor.type) {
+                      Sensor.TYPE_GAME_ROTATION_VECTOR -> {
+                          val v = if (e.values.size > 4) e.values.copyOf(4) else e.values
+                          SensorManager.getRotationMatrixFromVector(rotM, v)
+                          if (!rotAvailable) {
+                              rotAvailable = true
+                              // Bisherige Null wurde ohne Lage-Info bestimmt -> neu nullen.
+                              if (mode == DetectMode.VECTOR) beginZero()
+                          }
+                      }
+
+                      Sensor.TYPE_MAGNETIC_FIELD -> onMag(e.values[0], e.values[1], e.values[2], e.timestamp)
+                  }
+              }
+
+              private fun onMag(bx: Float, by: Float, bz: Float, ts: Long) {
+                  val dt = if (lastTs == 0L) 0f else ((ts - lastTs) / 1e9f).coerceIn(0f, 0.5f)
+                  lastTs = ts
+
+                  // Tatsächliche Messrate bestimmen
+                  if (rateWindowStart == 0L) {
+                      rateWindowStart = ts
+                      rateCount = 0
+                  } else {
+                      rateCount++
+                      val win = ts - rateWindowStart
+                      if (win >= 500_000_000L) {
+                          rate = rateCount * 1e9f / win
+                          rateWindowStart = ts
+                          rateCount = 0
+                      }
+                  }
+
+                  val m = sqrt(bx * bx + by * by + bz * bz)
+                  val r = rotM
+                  // Handy-Koordinaten -> Welt-Koordinaten (Osten, Norden, Oben)
+                  val wx = r[0] * bx + r[1] * by + r[2] * bz
+                  val wy = r[3] * bx + r[4] * by + r[5] * bz
+                  val wz = r[6] * bx + r[7] * by + r[8] * bz
+
+                  if (zeroRemaining > 0) {
+                      accW[0] += wx; accW[1] += wy; accW[2] += wz
+                      accB[0] += bx; accB[1] += by; accB[2] += bz
+                      accM += m
+                      accN++
+                      zeroRemaining--
+                      if (zeroRemaining == 0 && accN > 0) {
+                          for (i in 0..2) {
+                              baseW[i] = (accW[i] / accN).toFloat()
+                              baseB[i] = (accB[i] / accN).toFloat()
+                          }
+                          baseM = (accM / accN).toFloat()
+                          hasBase = true
+                          smooth = 0f
+                          peak = 0f
+                      }
+                  }
+
+                  if (autoTrack && hasBase && dt > 0f) {
+                      // Sehr langsame Nachführung (Zeitkonstante 8 s) gegen Drift
+                      val a = dt / 8f
+                      baseW[0] += a * (wx - baseW[0]); baseW[1] += a * (wy - baseW[1]); baseW[2] += a * (wz - baseW[2])
+                      baseB[0] += a * (bx - baseB[0]); baseB[1] += a * (by - baseB[1]); baseB[2] += a * (bz - baseB[2])
+                      baseM += a * (m - baseM)
+                  }
+
+                  val useVector = mode == DetectMode.VECTOR && rotAvailable
+                  var raw = 0f
+                  if (hasBase) {
+                      if (useVector) {
+                          val ax = wx - baseW[0]
+                          val ay = wy - baseW[1]
+                          val az = wz - baseW[2]
+                          raw = sqrt(ax * ax + ay * ay + az * az)
+                          // zurück in Handy-Koordinaten (transponierte Matrix)
+                          dirX = r[0] * ax + r[3] * ay + r[6] * az
+                          dirY = r[1] * ax + r[4] * ay + r[7] * az
+                          dirZ = r[2] * ax + r[5] * ay + r[8] * az
+                      } else {
+                          raw = abs(m - baseM)
+                          dirX = bx - baseB[0]
+                          dirY = by - baseB[1]
+                          dirZ = bz - baseB[2]
+                      }
+                  }
+
+                  val beta = if (dt <= 0f) 1f else 1f - exp(-dt / 0.06f)
+                  smooth += beta * (raw - smooth)
+                  if (smooth > peak) peak = smooth
+
+                  hx.add(bx); hy.add(by); hz.add(bz); hm.add(m); ha.add(smooth)
+
+                  writer?.let { w ->
+                      if (recStartTs == 0L) recStartTs = ts
+                      try {
+                          w.write(
+                              String.format(
+                                  Locale.US, "%.4f,%.3f,%.3f,%.3f,%.3f,%.3f\n",
+                                  (ts - recStartTs) / 1e9, bx, by, bz, m, smooth,
+                              ),
+                          )
+                          recCount++
+                      } catch (_: IOException) {
+                      }
+                  }
+
+                  if (ts - lastPublishTs >= 33_000_000L) {
+                      lastPublishTs = ts
+                      publish(bx, by, bz, m, useVector)
+                  }
+              }
+
+              private fun publish(bx: Float, by: Float, bz: Float, m: Float, useVector: Boolean) {
+                  var spectrum = FloatArray(0)
+                  var df = 0f
+                  var hum = 0f
+                  var humF = 50f
+                  var dom = 0f
+                  var domAmp = 0f
+                  val fs = rate
+                  if (hm.count >= FFT_SIZE && fs > 10f) {
+                      spectrum = fft.amplitudeSpectrum(hm.last(FFT_SIZE))
+                      df = fs / FFT_SIZE
+                      val h50 = bandMax(spectrum, df, fs, 50f)
+                      val h60 = bandMax(spectrum, df, fs, 60f)
+                      if (h60 > h50) {
+                          hum = h60; humF = 60f
+                      } else {
+                          hum = h50; humF = 50f
+                      }
+                      val kStart = max(2, ceil(1.0f / df).toInt())
+                      for (k in kStart until spectrum.size) {
+                          if (spectrum[k] > domAmp) {
+                              domAmp = spectrum[k]
+                              dom = k * df
+                          }
+                      }
+                  }
+
+                  _state.value = MagnetState(
+                      running = true,
+                      x = bx, y = by, z = bz, magnitude = m,
+                      anomaly = smooth,
+                      dirX = dirX, dirY = dirY, dirZ = dirZ,
+                      peak = peak,
+                      sampleRate = rate,
+                      accuracy = accuracy,
+                      baselineReady = hasBase,
+                      zeroing = zeroRemaining > 0,
+                      vectorActive = useVector,
+                      earthField = baseM,
+                      histX = hx.last(PLOT_SAMPLES),
+                      histY = hy.last(PLOT_SAMPLES),
+                      histZ = hz.last(PLOT_SAMPLES),
+                      histM = hm.last(PLOT_SAMPLES),
+                      histA = ha.last(PLOT_SAMPLES),
+                      spectrum = spectrum,
+                      spectrumDf = df,
+                      humAmp = hum,
+                      humFreq = humF,
+                      domFreq = dom,
+                      domAmp = domAmp,
+                      recording = writer != null,
+                      recordedSamples = recCount,
+                  )
+              }
+
+              private fun bandMax(spec: FloatArray, df: Float, fs: Float, f: Float): Float {
+                  if (f + 2f > fs / 2f) return 0f
+                  val k0 = ((f - 2f) / df).toInt().coerceAtLeast(1)
+                  val k1 = ceil((f + 2f) / df).toInt().coerceAtMost(spec.size - 1)
+                  var mx = 0f
+                  for (k in k0..k1) mx = max(mx, spec[k])
+                  return mx
+              }
+
+              companion object {
+                  private const val HIST = 1024
+                  private const val PLOT_SAMPLES = 800
+                  private const val FFT_SIZE = 256
+                  private const val ZERO_SAMPLES = 40
+              }
+          }
+          MAGNETSCAN_EOF
+
+          mkdir -p app/src/main/java/de/magnetscan/ui
+          cat > app/src/main/java/de/magnetscan/ui/Charts.kt <<'MAGNETSCAN_EOF'
+          package de.magnetscan.ui
+
+          import androidx.compose.animation.core.Spring
+          import androidx.compose.animation.core.animateFloatAsState
+          import androidx.compose.animation.core.spring
+          import androidx.compose.foundation.Canvas
+          import androidx.compose.foundation.layout.Box
+          import androidx.compose.foundation.layout.Column
+          import androidx.compose.foundation.layout.fillMaxSize
+          import androidx.compose.material3.Text
+          import androidx.compose.runtime.Composable
+          import androidx.compose.runtime.getValue
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.geometry.Offset
+          import androidx.compose.ui.geometry.Size
+          import androidx.compose.ui.graphics.Brush
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.graphics.Path
+          import androidx.compose.ui.graphics.PathEffect
+          import androidx.compose.ui.graphics.StrokeCap
+          import androidx.compose.ui.graphics.StrokeJoin
+          import androidx.compose.ui.graphics.drawscope.Stroke
+          import androidx.compose.ui.graphics.drawscope.rotate
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+          import java.util.Locale
+          import kotlin.math.cos
+          import kotlin.math.max
+          import kotlin.math.min
+          import kotlin.math.sin
+          import kotlin.math.sqrt
+
+          fun fmt(v: Float): String =
+              if (v < 10f) String.format(Locale.GERMANY, "%.1f", v) else String.format(Locale.GERMANY, "%.0f", v)
+
+          /** Runde Anzeige (270°) mit Farbverlauf und Leuchten. */
+          @Composable
+          fun Gauge(value: Float, range: Float, label: String, labelColor: Color, modifier: Modifier = Modifier) {
+              val frac = (value / range).coerceIn(0f, 1f)
+              val anim by animateFloatAsState(
+                  targetValue = frac,
+                  animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                  label = "gauge",
+              )
+              Box(modifier, contentAlignment = Alignment.Center) {
+                  Canvas(Modifier.fillMaxSize()) {
+                      val stroke = size.minDimension * 0.07f
+                      val inset = stroke * 1.3f
+                      val d = size.minDimension - 2 * inset
+                      val arcSize = Size(d, d)
+                      val topLeft = Offset((size.width - d) / 2f, (size.height - d) / 2f)
+
+                      drawArc(
+                          color = Color.White.copy(alpha = 0.09f),
+                          startAngle = 135f,
+                          sweepAngle = 270f,
+                          useCenter = false,
+                          topLeft = topLeft,
+                          size = arcSize,
+                          style = Stroke(stroke, cap = StrokeCap.Round),
+                      )
+                      val brush = Brush.sweepGradient(
+                          0f to Cyan, 0.25f to Violet, 0.5f to Magenta, 0.75f to Amber, 0.9f to Amber, 1f to Cyan,
+                          center = center,
+                      )
+                      if (anim > 0.002f) {
+                          rotate(135f) {
+                              drawArc(
+                                  brush = brush,
+                                  startAngle = 0f,
+                                  sweepAngle = 270f * anim,
+                                  useCenter = false,
+                                  topLeft = topLeft,
+                                  size = arcSize,
+                                  alpha = 0.22f,
+                                  style = Stroke(stroke * 2.4f, cap = StrokeCap.Round),
+                              )
+                              drawArc(
+                                  brush = brush,
+                                  startAngle = 0f,
+                                  sweepAngle = 270f * anim,
+                                  useCenter = false,
+                                  topLeft = topLeft,
+                                  size = arcSize,
+                                  style = Stroke(stroke, cap = StrokeCap.Round),
+                              )
+                          }
+                      }
+                      // Skalenstriche
+                      val rOuter = d / 2f - stroke * 1.4f
+                      for (i in 0..27) {
+                          val ang = Math.toRadians(135.0 + i * 10.0)
+                          val c = cos(ang).toFloat()
+                          val s = sin(ang).toFloat()
+                          val len = if (i % 3 == 0) stroke * 0.9f else stroke * 0.45f
+                          val lit = i / 27f <= anim
+                          drawLine(
+                              color = Color.White.copy(alpha = if (lit) 0.8f else 0.18f),
+                              start = center + Offset(c * rOuter, s * rOuter),
+                              end = center + Offset(c * (rOuter - len), s * (rOuter - len)),
+                              strokeWidth = 2.dp.toPx(),
+                              cap = StrokeCap.Round,
+                          )
+                      }
+                  }
+                  Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                      Text(fmt(value), color = Color.White, fontSize = 64.sp, fontWeight = FontWeight.Light)
+                      Text("µT Abweichung", color = TextDim, fontSize = 13.sp)
+                      Text(label, color = labelColor, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                  }
+              }
+          }
+
+          /** Linien-Diagramm mit automatischer Skalierung. */
+          @Composable
+          fun LinePlot(
+              series: List<Pair<FloatArray, Color>>,
+              modifier: Modifier = Modifier,
+              fixedMin: Float? = null,
+              fixedMax: Float? = null,
+              fill: Boolean = false,
+          ) {
+              Canvas(modifier) {
+                  val w = size.width
+                  val h = size.height
+                  for (i in 1..3) {
+                      val y = h * i / 4f
+                      drawLine(Color.White.copy(alpha = 0.06f), Offset(0f, y), Offset(w, y), strokeWidth = 1.dp.toPx())
+                  }
+                  var lo = Float.MAX_VALUE
+                  var hi = -Float.MAX_VALUE
+                  for ((arr, _) in series) for (v in arr) {
+                      lo = min(lo, v); hi = max(hi, v)
+                  }
+                  if (lo == Float.MAX_VALUE) return@Canvas
+                  if (fixedMin != null) lo = fixedMin
+                  if (fixedMax != null) hi = max(fixedMax, hi)
+                  if (hi - lo < 0.5f) {
+                      val mid = (hi + lo) / 2f
+                      lo = mid - 0.25f; hi = mid + 0.25f
+                  }
+                  val pad = (hi - lo) * 0.08f
+                  lo -= if (fixedMin != null) 0f else pad
+                  hi += pad
+                  for ((arr, color) in series) {
+                      if (arr.size < 2) continue
+                      val path = Path()
+                      val stepX = w / (arr.size - 1)
+                      for (i in arr.indices) {
+                          val x = i * stepX
+                          val y = h - (arr[i] - lo) / (hi - lo) * h
+                          if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                      }
+                      if (fill) {
+                          val area = Path()
+                          area.addPath(path)
+                          area.lineTo(w, h)
+                          area.lineTo(0f, h)
+                          area.close()
+                          drawPath(area, Brush.verticalGradient(listOf(color.copy(alpha = 0.35f), Color.Transparent)))
+                      }
+                      drawPath(
+                          path,
+                          color,
+                          style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                      )
+                  }
+              }
+          }
+
+          /** Balken-Spektrum 0 .. fs/2, markiert Netzfrequenz. */
+          @Composable
+          fun SpectrumPlot(spectrum: FloatArray, df: Float, markFreq: Float, modifier: Modifier = Modifier) {
+              Canvas(modifier) {
+                  if (spectrum.size < 4 || df <= 0f) return@Canvas
+                  val w = size.width
+                  val h = size.height
+                  var mx = 0.05f
+                  for (k in 2 until spectrum.size) mx = max(mx, spectrum[k])
+                  val n = spectrum.size
+                  val bw = w / n
+                  for (k in 1 until n) {
+                      val v = sqrt((spectrum[k] / mx).coerceIn(0f, 1f))
+                      val bh = v * h
+                      val c = androidx.compose.ui.graphics.lerp(Cyan, Magenta, k / n.toFloat())
+                      drawRect(
+                          brush = Brush.verticalGradient(listOf(c, c.copy(alpha = 0.15f)), startY = h - bh, endY = h),
+                          topLeft = Offset(k * bw, h - bh),
+                          size = Size(max(1f, bw * 0.75f), bh),
+                      )
+                  }
+                  val fx = markFreq / df * bw
+                  if (fx in 0f..w) {
+                      drawLine(
+                          color = Amber.copy(alpha = 0.8f),
+                          start = Offset(fx, 0f),
+                          end = Offset(fx, h),
+                          strokeWidth = 1.5.dp.toPx(),
+                          pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f)),
+                      )
+                  }
+              }
+          }
+          MAGNETSCAN_EOF
+
+          mkdir -p app/src/main/java/de/magnetscan/ui
+          cat > app/src/main/java/de/magnetscan/ui/Glass.kt <<'MAGNETSCAN_EOF'
+          package de.magnetscan.ui
+
+          import androidx.compose.animation.animateColorAsState
+          import androidx.compose.animation.core.LinearEasing
+          import androidx.compose.animation.core.animateFloat
+          import androidx.compose.animation.core.infiniteRepeatable
+          import androidx.compose.animation.core.rememberInfiniteTransition
+          import androidx.compose.animation.core.tween
+          import androidx.compose.foundation.Canvas
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.border
+          import androidx.compose.foundation.clickable
+          import androidx.compose.foundation.layout.Box
+          import androidx.compose.foundation.layout.BoxScope
+          import androidx.compose.foundation.layout.fillMaxSize
+          import androidx.compose.foundation.layout.padding
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.material3.Text
+          import androidx.compose.runtime.Composable
+          import androidx.compose.runtime.getValue
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.draw.clip
+          import androidx.compose.ui.draw.drawWithContent
+          import androidx.compose.ui.geometry.Offset
+          import androidx.compose.ui.graphics.Brush
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.graphics.drawscope.DrawScope
+          import androidx.compose.ui.graphics.lerp
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.unit.Dp
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+          import kotlin.math.PI
+          import kotlin.math.cos
+          import kotlin.math.sin
+
+          val Cyan = Color(0xFF4DE8FF)
+          val Violet = Color(0xFF8B5CFF)
+          val Magenta = Color(0xFFFF4DB8)
+          val Amber = Color(0xFFFFB547)
+          val Mint = Color(0xFF52FFA8)
+          val TextDim = Color.White.copy(alpha = 0.62f)
+
+          /** Dunkler Hintergrund mit langsam schwebenden Farb-"Tropfen". Wird rot/magenta, wenn Metall erkannt wird. */
+          @Composable
+          fun LiquidBackground(level: Float, modifier: Modifier = Modifier) {
+              val t = rememberInfiniteTransition(label = "bg")
+              val p by t.animateFloat(
+                  initialValue = 0f,
+                  targetValue = 1f,
+                  animationSpec = infiniteRepeatable(tween(18000, easing = LinearEasing)),
+                  label = "phase",
+              )
+              Canvas(modifier.fillMaxSize()) {
+                  drawRect(
+                      Brush.verticalGradient(listOf(Color(0xFF070B1A), Color(0xFF0C1033), Color(0xFF04050D))),
+                  )
+                  val a = p * 2f * PI.toFloat()
+                  val w = size.width
+                  val h = size.height
+                  blob(Offset(w * (0.25f + 0.15f * cos(a)), h * (0.18f + 0.06f * sin(2 * a))), w * 0.75f, Cyan.copy(alpha = 0.28f))
+                  blob(Offset(w * (0.85f + 0.10f * sin(a)), h * (0.45f + 0.08f * cos(a))), w * 0.7f, Violet.copy(alpha = 0.34f))
+                  blob(Offset(w * (0.20f + 0.12f * sin(a + 1f)), h * (0.82f + 0.05f * cos(2 * a))), w * 0.8f, Color(0xFF2B5BFF).copy(alpha = 0.26f))
+                  val hot = level.coerceIn(0f, 1f)
+                  blob(
+                      Offset(w * 0.5f, h * 0.36f),
+                      w * (0.35f + 0.55f * hot),
+                      lerp(Violet, Magenta, hot).copy(alpha = 0.10f + 0.45f * hot),
+                  )
+              }
+          }
+
+          private fun DrawScope.blob(c: Offset, r: Float, color: Color) {
+              drawCircle(
+                  brush = Brush.radialGradient(listOf(color, Color.Transparent), center = c, radius = r),
+                  radius = r,
+                  center = c,
+              )
+          }
+
+          /** Glas-Fläche: halbtransparent, heller Lichtrand, Glanz oben. */
+          fun Modifier.glass(corner: Dp = 28.dp, tint: Color = Color.White, strength: Float = 1f): Modifier {
+              val shape = RoundedCornerShape(corner)
+              return this
+                  .clip(shape)
+                  .background(
+                      Brush.linearGradient(
+                          listOf(tint.copy(alpha = 0.17f * strength), tint.copy(alpha = 0.05f * strength)),
+                          start = Offset.Zero,
+                          end = Offset.Infinite,
+                      ),
+                  )
+                  .border(
+                      1.dp,
+                      Brush.linearGradient(
+                          listOf(Color.White.copy(alpha = 0.55f), Color.White.copy(alpha = 0.06f), Color.White.copy(alpha = 0.22f)),
+                          start = Offset.Zero,
+                          end = Offset.Infinite,
+                      ),
+                      shape,
+                  )
+                  .drawWithContent {
+                      drawRect(
+                          Brush.verticalGradient(
+                              listOf(Color.White.copy(alpha = 0.10f), Color.Transparent),
+                              endY = size.height * 0.4f,
+                          ),
+                      )
+                      drawContent()
+                  }
+          }
+
+          @Composable
+          fun GlassPanel(
+              modifier: Modifier = Modifier,
+              corner: Dp = 28.dp,
+              padding: Dp = 18.dp,
+              content: @Composable BoxScope.() -> Unit,
+          ) {
+              Box(modifier.glass(corner).padding(padding), content = content)
+          }
+
+          @Composable
+          fun GlassChip(
+              text: String,
+              modifier: Modifier = Modifier,
+              active: Boolean = false,
+              accent: Color = Cyan,
+              onClick: () -> Unit,
+          ) {
+              val bg by animateColorAsState(if (active) accent.copy(alpha = 0.45f) else Color.Transparent, label = "chip")
+              Box(
+                  modifier
+                      .glass(corner = 50.dp)
+                      .background(bg, RoundedCornerShape(50.dp))
+                      .clickable(onClick = onClick)
+                      .padding(horizontal = 16.dp, vertical = 11.dp),
+                  contentAlignment = Alignment.Center,
+              ) {
+                  Text(
+                      text,
+                      color = Color.White,
+                      fontSize = 14.sp,
+                      fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                      maxLines = 1,
+                  )
+              }
+          }
+          MAGNETSCAN_EOF
+
+          mkdir -p app/src/main/java/de/magnetscan/ui
+          cat > app/src/main/java/de/magnetscan/ui/MagnetApp.kt <<'MAGNETSCAN_EOF'
+          package de.magnetscan.ui
+
+          import android.content.Context
+          import android.content.Intent
+          import android.hardware.SensorManager
+          import android.os.Build
+          import android.os.VibrationEffect
+          import android.os.Vibrator
+          import android.os.VibratorManager
+          import androidx.compose.animation.Crossfade
+          import androidx.compose.animation.animateColorAsState
+          import androidx.compose.foundation.background
+          import androidx.compose.foundation.clickable
+          import androidx.compose.foundation.layout.Arrangement
+          import androidx.compose.foundation.layout.Box
+          import androidx.compose.foundation.layout.Column
+          import androidx.compose.foundation.layout.ColumnScope
+          import androidx.compose.foundation.layout.ExperimentalLayoutApi
+          import androidx.compose.foundation.layout.FlowRow
+          import androidx.compose.foundation.layout.Row
+          import androidx.compose.foundation.layout.Spacer
+          import androidx.compose.foundation.layout.WindowInsets
+          import androidx.compose.foundation.layout.aspectRatio
+          import androidx.compose.foundation.layout.fillMaxHeight
+          import androidx.compose.foundation.layout.fillMaxSize
+          import androidx.compose.foundation.layout.fillMaxWidth
+          import androidx.compose.foundation.layout.height
+          import androidx.compose.foundation.layout.padding
+          import androidx.compose.foundation.layout.safeDrawing
+          import androidx.compose.foundation.layout.size
+          import androidx.compose.foundation.layout.width
+          import androidx.compose.foundation.layout.windowInsetsPadding
+          import androidx.compose.foundation.rememberScrollState
+          import androidx.compose.foundation.shape.CircleShape
+          import androidx.compose.foundation.shape.RoundedCornerShape
+          import androidx.compose.foundation.verticalScroll
+          import androidx.compose.material3.MaterialTheme
+          import androidx.compose.material3.Switch
+          import androidx.compose.material3.SwitchDefaults
+          import androidx.compose.material3.Text
+          import androidx.compose.material3.darkColorScheme
+          import androidx.compose.runtime.Composable
+          import androidx.compose.runtime.LaunchedEffect
+          import androidx.compose.runtime.SideEffect
+          import androidx.compose.runtime.collectAsState
+          import androidx.compose.runtime.getValue
+          import androidx.compose.runtime.mutableIntStateOf
+          import androidx.compose.runtime.mutableStateOf
+          import androidx.compose.runtime.remember
+          import androidx.compose.runtime.rememberUpdatedState
+          import androidx.compose.runtime.saveable.rememberSaveable
+          import androidx.compose.runtime.setValue
+          import androidx.compose.ui.Alignment
+          import androidx.compose.ui.Modifier
+          import androidx.compose.ui.draw.clip
+          import androidx.compose.ui.graphics.Color
+          import androidx.compose.ui.platform.LocalContext
+          import androidx.compose.ui.text.font.FontWeight
+          import androidx.compose.ui.unit.dp
+          import androidx.compose.ui.unit.sp
+          import androidx.core.content.FileProvider
+          import de.magnetscan.audio.ToneFeedback
+          import de.magnetscan.sensor.DetectMode
+          import de.magnetscan.sensor.MagnetEngine
+          import de.magnetscan.sensor.MagnetState
+          import de.magnetscan.sensor.SensorInfo
+          import kotlinx.coroutines.delay
+          import java.io.File
+          import java.util.Locale
+          import kotlin.math.abs
+          import kotlin.math.sqrt
+
+          private val RANGES = listOf(20f to "Sehr hoch", 100f to "Hoch", 500f to "Mittel", 2000f to "Niedrig")
+          private val RATES = listOf(20000 to "50 Hz", 10000 to "100 Hz", 5000 to "200 Hz", 0 to "Max")
+
+          private fun levelFor(anomaly: Float, range: Float): Float {
+              if (anomaly < 1.5f) return 0f
+              return sqrt((anomaly / range).coerceIn(0f, 1f))
+          }
+
+          private fun statusFor(a: Float): Pair<String, Color> = when {
+              a < 2f -> "Kein Metall" to Mint
+              a < 10f -> "Schwaches Signal" to Cyan
+              a < 50f -> "Metall in der Nähe" to Violet
+              a < 300f -> "Metall sehr nah!" to Magenta
+              else -> "Starker Magnet!" to Amber
+          }
+
+          @Composable
+          fun MagnetApp(engine: MagnetEngine, tone: ToneFeedback) {
+              val st by engine.state.collectAsState()
+              var tab by rememberSaveable { mutableIntStateOf(0) }
+              var rangeIdx by rememberSaveable { mutableIntStateOf(1) }
+              var toneOn by rememberSaveable { mutableStateOf(false) }
+              var vibOn by rememberSaveable { mutableStateOf(false) }
+              val range = RANGES[rangeIdx].first
+              val level = levelFor(st.anomaly, range)
+              val ctx = LocalContext.current
+
+              SideEffect { tone.level = level }
+              LaunchedEffect(toneOn) { tone.enabled = toneOn }
+
+              val levelState = rememberUpdatedState(level)
+              LaunchedEffect(vibOn) {
+                  if (!vibOn) return@LaunchedEffect
+                  val vib = vibrator(ctx)
+                  while (true) {
+                      val l = levelState.value
+                      if (l > 0.2f && vib.hasVibrator()) {
+                          val amp = if (vib.hasAmplitudeControl()) (70 + 185 * l).toInt().coerceIn(1, 255) else VibrationEffect.DEFAULT_AMPLITUDE
+                          vib.vibrate(VibrationEffect.createOneShot(16, amp))
+                      }
+                      delay((450 - 390 * l).toLong().coerceAtLeast(60L))
+                  }
+              }
+
+              MaterialTheme(colorScheme = darkColorScheme(primary = Cyan, secondary = Violet, tertiary = Magenta)) {
+                  Box(Modifier.fillMaxSize().background(Color(0xFF070B1A))) {
+                      LiquidBackground(level)
+                      Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+                          if (!engine.available) {
+                              GlassPanel(Modifier.align(Alignment.Center).padding(24.dp)) {
+                                  Text("Dieses Gerät hat kein Magnetometer.", color = Color.White, fontSize = 18.sp)
+                              }
+                          } else {
+                              Crossfade(targetState = tab, label = "tab", modifier = Modifier.fillMaxSize()) { t ->
+                                  when (t) {
+                                      0 -> DetectorScreen(
+                                          st = st,
+                                          engine = engine,
+                                          rangeIdx = rangeIdx,
+                                          onRange = { rangeIdx = it },
+                                          toneOn = toneOn,
+                                          onTone = { toneOn = it },
+                                          vibOn = vibOn,
+                                          onVib = { vibOn = it },
+                                          onShare = { shareFile(ctx, it) },
+                                      )
+                                      1 -> ScopeScreen(st)
+                                      2 -> SpectrumScreen(st)
+                                      else -> SensorScreen(engine.info, st)
+                                  }
+                              }
+                          }
+                          GlassNavBar(
+                              selected = tab,
+                              onSelect = { tab = it },
+                              modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp, vertical = 12.dp),
+                          )
+                      }
+                  }
+              }
+          }
+
+          @Suppress("DEPRECATION")
+          private fun vibrator(ctx: Context): Vibrator =
+              if (Build.VERSION.SDK_INT >= 31) {
+                  (ctx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
+              } else {
+                  ctx.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+              }
+
+          private fun shareFile(ctx: Context, f: File) {
+              val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", f)
+              val send = Intent(Intent.ACTION_SEND)
+                  .setType("text/csv")
+                  .putExtra(Intent.EXTRA_STREAM, uri)
+                  .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+              val chooser = Intent.createChooser(send, "Messung teilen").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+              ctx.startActivity(chooser)
+          }
+
+          // ---------------------------------------------------------------- Navigation
+
+          @Composable
+          private fun GlassNavBar(selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
+              val items = listOf("◎" to "Detektor", "∿" to "Oszi", "▥" to "Spektrum", "ⓘ" to "Sensor")
+              Row(
+                  modifier.fillMaxWidth().height(70.dp).glass(corner = 35.dp, strength = 1.3f).padding(6.dp),
+                  horizontalArrangement = Arrangement.SpaceEvenly,
+                  verticalAlignment = Alignment.CenterVertically,
+              ) {
+                  items.forEachIndexed { i, (icon, label) ->
+                      val sel = i == selected
+                      val bg by animateColorAsState(if (sel) Color.White.copy(alpha = 0.18f) else Color.Transparent, label = "nav")
+                      Column(
+                          Modifier
+                              .weight(1f)
+                              .fillMaxHeight()
+                              .clip(RoundedCornerShape(30.dp))
+                              .background(bg)
+                              .clickable { onSelect(i) },
+                          horizontalAlignment = Alignment.CenterHorizontally,
+                          verticalArrangement = Arrangement.Center,
+                      ) {
+                          Text(icon, fontSize = 20.sp, color = if (sel) Cyan else TextDim)
+                          Text(label, fontSize = 11.sp, color = if (sel) Color.White else TextDim)
+                      }
+                  }
+              }
+          }
+
+          @Composable
+          private fun ScreenColumn(content: @Composable ColumnScope.() -> Unit) {
+              Column(
+                  Modifier
+                      .fillMaxSize()
+                      .verticalScroll(rememberScrollState())
+                      .padding(horizontal = 16.dp)
+                      .padding(top = 8.dp, bottom = 100.dp),
+                  verticalArrangement = Arrangement.spacedBy(14.dp),
+                  content = content,
+              )
+          }
+
+          @Composable
+          private fun Header(title: String, subtitle: String) {
+              Column(Modifier.padding(horizontal = 4.dp, vertical = 6.dp)) {
+                  Text(title, color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                  Text(subtitle, color = TextDim, fontSize = 14.sp)
+              }
+          }
+
+          @Composable
+          private fun SectionTitle(text: String) {
+              Text(text, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+          }
+
+          @Composable
+          private fun Dot(color: Color) {
+              Box(Modifier.size(10.dp).clip(CircleShape).background(color))
+          }
+
+          // ---------------------------------------------------------------- Detektor
+
+          @OptIn(ExperimentalLayoutApi::class)
+          @Composable
+          private fun DetectorScreen(
+              st: MagnetState,
+              engine: MagnetEngine,
+              rangeIdx: Int,
+              onRange: (Int) -> Unit,
+              toneOn: Boolean,
+              onTone: (Boolean) -> Unit,
+              vibOn: Boolean,
+              onVib: (Boolean) -> Unit,
+              onShare: (File) -> Unit,
+          ) {
+              var mode by remember { mutableStateOf(engine.mode) }
+              var auto by remember { mutableStateOf(engine.autoTrack) }
+              var rate by remember { mutableIntStateOf(engine.samplingPeriodUs) }
+              val (statusText, statusColor) = if (st.zeroing) "Nullen …" to TextDim else statusFor(st.anomaly)
+
+              ScreenColumn {
+                  Header(
+                      "MagnetScan",
+                      String.format(Locale.GERMANY, "%.0f Hz · Erdfeld %.0f µT ausgeblendet", st.sampleRate, st.earthField),
+                  )
+
+                  GlassPanel(Modifier.fillMaxWidth(), corner = 36.dp, padding = 10.dp) {
+                      Gauge(
+                          value = st.anomaly,
+                          range = RANGES[rangeIdx].first,
+                          label = statusText,
+                          labelColor = statusColor,
+                          modifier = Modifier.fillMaxWidth().aspectRatio(1f),
+                      )
+                  }
+
+                  if (st.accuracy <= SensorManager.SENSOR_STATUS_ACCURACY_LOW) {
+                      GlassPanel(Modifier.fillMaxWidth()) {
+                          Text(
+                              "⚠ Sensor ungenau – bewege das Handy ein paar Mal in Form einer 8.",
+                              color = Amber,
+                              fontSize = 14.sp,
+                          )
+                      }
+                  }
+
+                  // Polfinder
+                  val dLen = sqrt(st.dirX * st.dirX + st.dirY * st.dirY + st.dirZ * st.dirZ)
+                  if (st.anomaly > 15f && dLen > 0f && abs(st.dirZ) > 0.6f * dLen) {
+                      GlassPanel(Modifier.fillMaxWidth()) {
+                          Row(verticalAlignment = Alignment.CenterVertically) {
+                              Dot(if (st.dirZ > 0) Magenta else Cyan)
+                              Spacer(Modifier.width(10.dp))
+                              Text(
+                                  if (st.dirZ > 0) "Polfinder: Nordpol hinter dem Handy" else "Polfinder: Südpol hinter dem Handy",
+                                  color = Color.White,
+                                  fontSize = 15.sp,
+                              )
+                          }
+                      }
+                  }
+
+                  FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                      GlassChip("⟲ Nullen", active = st.zeroing) { engine.zero() }
+                      GlassChip(if (toneOn) "♪ Ton an" else "♪ Ton aus", active = toneOn) { onTone(!toneOn) }
+                      GlassChip(if (vibOn) "≋ Vibration an" else "≋ Vibration aus", active = vibOn) { onVib(!vibOn) }
+                  }
+
+                  GlassPanel(Modifier.fillMaxWidth()) {
+                      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                          Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                              Column(Modifier.weight(1f)) {
+                                  SectionTitle("Verlauf")
+                                  Text(
+                                      "Spitze: ${fmt(st.peak)} µT",
+                                      color = TextDim,
+                                      fontSize = 13.sp,
+                                  )
+                              }
+                              GlassChip("Spitze zurücksetzen") { engine.resetPeak() }
+                          }
+                          LinePlot(
+                              series = listOf(st.histA to Magenta),
+                              fixedMin = 0f,
+                              fixedMax = 5f,
+                              fill = true,
+                              modifier = Modifier.fillMaxWidth().height(90.dp),
+                          )
+                      }
+                  }
+
+                  GlassPanel(Modifier.fillMaxWidth()) {
+                      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                          SectionTitle("Empfindlichkeit")
+                          FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                              RANGES.forEachIndexed { i, (r, name) ->
+                                  GlassChip("$name (${r.toInt()} µT)", active = i == rangeIdx) { onRange(i) }
+                              }
+                          }
+                          SectionTitle("Erdfeld-Kompensation")
+                          FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                              GlassChip("3D (Gyroskop)", active = mode == DetectMode.VECTOR, accent = Violet) {
+                                  mode = DetectMode.VECTOR; engine.mode = DetectMode.VECTOR
+                              }
+                              GlassChip("Nur Feldstärke", active = mode == DetectMode.MAGNITUDE, accent = Violet) {
+                                  mode = DetectMode.MAGNITUDE; engine.mode = DetectMode.MAGNITUDE
+                              }
+                          }
+                          Text(
+                              if (mode == DetectMode.VECTOR) {
+                                  if (st.vectorActive) {
+                                      "Das Erdfeld wird als 3D-Vektor herausgerechnet – das Handy darf gedreht werden."
+                                  } else {
+                                      "Kein Gyroskop-Signal – nutze vorerst nur die Feldstärke."
+                                  }
+                              } else {
+                                  "Nur die Gesamtstärke zählt. Robust, aber schwache Objekte fallen weniger auf."
+                              },
+                              color = TextDim,
+                              fontSize = 13.sp,
+                          )
+                          Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                              Column(Modifier.weight(1f)) {
+                                  Text("Automatisch nachführen", color = Color.White, fontSize = 15.sp)
+                                  Text("Gleicht langsames Driften aus (8 s)", color = TextDim, fontSize = 12.sp)
+                              }
+                              Switch(
+                                  checked = auto,
+                                  onCheckedChange = { auto = it; engine.autoTrack = it },
+                                  colors = SwitchDefaults.colors(checkedTrackColor = Violet),
+                              )
+                          }
+                          SectionTitle("Messrate")
+                          FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                              RATES.forEach { (us, name) ->
+                                  GlassChip(name, active = us == rate, accent = Mint) {
+                                      rate = us; engine.setSamplingPeriod(us)
+                                  }
+                              }
+                          }
+                      }
+                  }
+
+                  GlassChip(
+                      if (st.recording) "■ Stoppen & teilen (${st.recordedSamples} Werte)" else "● Messung aufzeichnen (CSV)",
+                      active = st.recording,
+                      accent = Magenta,
+                      modifier = Modifier.fillMaxWidth(),
+                  ) {
+                      if (st.recording) engine.stopRecording(onShare) else engine.startRecording()
+                  }
+              }
+          }
+
+          // ---------------------------------------------------------------- Oszilloskop
+
+          @Composable
+          private fun ScopeScreen(st: MagnetState) {
+              val seconds = if (st.sampleRate > 0f) st.histX.size / st.sampleRate else 0f
+              ScreenColumn {
+                  Header("Oszilloskop", String.format(Locale.GERMANY, "Rohdaten · letzte %.1f s · %.0f Hz", seconds, st.sampleRate))
+                  GlassPanel(Modifier.fillMaxWidth()) {
+                      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                          SectionTitle("Achsen X / Y / Z")
+                          Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                              Legend("X ${fmtSigned(st.x)}", Cyan)
+                              Legend("Y ${fmtSigned(st.y)}", Magenta)
+                              Legend("Z ${fmtSigned(st.z)}", Amber)
+                          }
+                          LinePlot(
+                              series = listOf(st.histX to Cyan, st.histY to Magenta, st.histZ to Amber),
+                              modifier = Modifier.fillMaxWidth().height(180.dp),
+                          )
+                      }
+                  }
+                  GlassPanel(Modifier.fillMaxWidth()) {
+                      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                          SectionTitle("Gesamtstärke |B| = ${fmt(st.magnitude)} µT")
+                          LinePlot(series = listOf(st.histM to Violet), fill = true, modifier = Modifier.fillMaxWidth().height(130.dp))
+                      }
+                  }
+                  GlassPanel(Modifier.fillMaxWidth()) {
+                      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                          SectionTitle("Ohne Erdfeld = ${fmt(st.anomaly)} µT")
+                          LinePlot(
+                              series = listOf(st.histA to Mint),
+                              fixedMin = 0f,
+                              fill = true,
+                              modifier = Modifier.fillMaxWidth().height(130.dp),
+                          )
+                      }
+                  }
+              }
+          }
+
+          private fun fmtSigned(v: Float) = String.format(Locale.GERMANY, "%+.1f", v)
+
+          @Composable
+          private fun Legend(text: String, color: Color) {
+              Row(verticalAlignment = Alignment.CenterVertically) {
+                  Dot(color)
+                  Spacer(Modifier.width(6.dp))
+                  Text(text, color = Color.White, fontSize = 13.sp)
+              }
+          }
+
+          // ---------------------------------------------------------------- Spektrum
+
+          @Composable
+          private fun SpectrumScreen(st: MagnetState) {
+              val nyquist = st.sampleRate / 2f
+              ScreenColumn {
+                  Header("Spektrum", String.format(Locale.GERMANY, "Wechselfelder 0 – %.0f Hz", nyquist))
+                  GlassPanel(Modifier.fillMaxWidth()) {
+                      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                          SectionTitle("Frequenzanalyse (FFT)")
+                          if (st.spectrum.isEmpty()) {
+                              Text("Sammle Messwerte …", color = TextDim, fontSize = 14.sp)
+                          } else {
+                              SpectrumPlot(
+                                  spectrum = st.spectrum,
+                                  df = st.spectrumDf,
+                                  markFreq = st.humFreq,
+                                  modifier = Modifier.fillMaxWidth().height(200.dp),
+                              )
+                              Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                  Text("0 Hz", color = TextDim, fontSize = 11.sp)
+                                  Text(String.format(Locale.GERMANY, "%.0f", nyquist / 2f), color = TextDim, fontSize = 11.sp)
+                                  Text(String.format(Locale.GERMANY, "%.0f Hz", nyquist), color = TextDim, fontSize = 11.sp)
+                              }
+                          }
+                      }
+                  }
+
+                  Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                      StatTile(
+                          title = "Netzbrummen ${st.humFreq.toInt()} Hz",
+                          value = if (nyquist < st.humFreq + 2f) "–" else String.format(Locale.GERMANY, "%.2f µT", st.humAmp),
+                          hint = if (nyquist < st.humFreq + 2f) "Messrate zu niedrig" else humHint(st.humAmp),
+                          color = Amber,
+                          modifier = Modifier.weight(1f),
+                      )
+                      StatTile(
+                          title = "Stärkste Frequenz",
+                          value = if (st.domAmp > 0.05f) String.format(Locale.GERMANY, "%.1f Hz", st.domFreq) else "–",
+                          hint = if (st.domAmp > 0.05f) String.format(Locale.GERMANY, "≈ %.0f U/min", st.domFreq * 60f) else "kein Signal",
+                          color = Cyan,
+                          modifier = Modifier.weight(1f),
+                      )
+                  }
+
+                  GlassPanel(Modifier.fillMaxWidth()) {
+                      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                          SectionTitle("Was du hier siehst")
+                          Text(
+                              "• Stromkabel, Netzteile und Trafos erzeugen ein 50-Hz-Wechselfeld – halte das Handy nah an eine " +
+                                  "Steckdose oder ein Ladegerät.\n" +
+                                  "• Drehzahlmesser: Klebe einen kleinen Magneten auf etwas Drehendes (Ventilator, Rad). " +
+                                  "Die stärkste Frequenz × 60 = Umdrehungen pro Minute.\n" +
+                                  "• Gemessen werden kann nur bis zur halben Messrate (bei 200 Hz also bis 100 Hz). " +
+                                  "Manche Sensoren filtern intern – dann bleibt das 50-Hz-Signal schwach.",
+                              color = TextDim,
+                              fontSize = 13.sp,
+                              lineHeight = 19.sp,
+                          )
+                      }
+                  }
+              }
+          }
+
+          private fun humHint(a: Float) = when {
+              a < 0.1f -> "kaum Wechselfeld"
+              a < 1f -> "schwaches Wechselfeld"
+              else -> "starkes Wechselfeld!"
+          }
+
+          @Composable
+          private fun StatTile(title: String, value: String, hint: String, color: Color, modifier: Modifier = Modifier) {
+              GlassPanel(modifier) {
+                  Column {
+                      Text(title, color = TextDim, fontSize = 12.sp)
+                      Text(value, color = color, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+                      Text(hint, color = TextDim, fontSize = 12.sp)
+                  }
+              }
+          }
+
+          // ---------------------------------------------------------------- Sensor-Info
+
+          @Composable
+          private fun SensorScreen(info: SensorInfo?, st: MagnetState) {
+              ScreenColumn {
+                  Header("Sensor", "Was in deinem Handy steckt")
+                  if (info != null) {
+                      GlassPanel(Modifier.fillMaxWidth()) {
+                          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                              InfoRow("Chip", info.name)
+                              InfoRow("Hersteller", info.vendor)
+                              InfoRow("Messbereich", "± ${info.maxRangeUt.toInt()} µT")
+                              InfoRow("Auflösung", String.format(Locale.GERMANY, "%.3f µT", info.resolutionUt))
+                              InfoRow("Max. Messrate (laut Chip)", String.format(Locale.GERMANY, "%.0f Hz", info.maxRateHz))
+                              InfoRow("Aktuelle Messrate", String.format(Locale.GERMANY, "%.0f Hz", st.sampleRate))
+                              InfoRow("Stromverbrauch", String.format(Locale.GERMANY, "%.2f mA", info.powerMa))
+                              InfoRow("Puffer (FIFO)", "${info.fifoMax} Werte")
+                              InfoRow("Gyroskop-Lage", if (info.hasGameRotation) "vorhanden" else "fehlt")
+                              InfoRow("Genauigkeit", accuracyText(st.accuracy))
+                          }
+                      }
+                  }
+                  GlassPanel(Modifier.fillMaxWidth()) {
+                      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                          SectionTitle("Was der Detektor findet")
+                          Text(
+                              "✓ Eisen, Stahl, Nickel: Schrauben, Nägel, Werkzeug, Stahlträger (wenige cm)\n" +
+                                  "✓ Magnete, Lautsprecher, Motoren (bis ca. 20–50 cm)\n" +
+                                  "✓ Stromdurchflossene Kabel (Wechselfeld, siehe Spektrum)\n" +
+                                  "✗ Gold, Silber, Kupfer, Aluminium – sie sind nicht magnetisch. " +
+                                  "Dafür bräuchte man eine Suchspule wie bei echten Metalldetektoren.\n\n" +
+                                  "Tipp: Der Sensor sitzt meist oben im Handy. Halte diese Stelle an das Objekt.",
+                              color = TextDim,
+                              fontSize = 13.sp,
+                              lineHeight = 19.sp,
+                          )
+                      }
+                  }
+                  GlassPanel(Modifier.fillMaxWidth()) {
+                      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                          SectionTitle("Kann man WLAN messen?")
+                          Text(
+                              "Nein. WLAN funkt mit 2,4 bis 6 Gigahertz, also Milliarden Schwingungen pro Sekunde. " +
+                                  "Das Magnetometer schafft höchstens ein paar Hundert Messungen pro Sekunde – " +
+                                  "rund zehn Millionen Mal zu langsam. Funkwellen sind für diesen Sensor unsichtbar.",
+                              color = TextDim,
+                              fontSize = 13.sp,
+                              lineHeight = 19.sp,
+                          )
+                      }
+                  }
+              }
+          }
+
+          private fun accuracyText(a: Int) = when (a) {
+              SensorManager.SENSOR_STATUS_ACCURACY_HIGH -> "hoch"
+              SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM -> "mittel"
+              SensorManager.SENSOR_STATUS_ACCURACY_LOW -> "niedrig"
+              else -> "unzuverlässig"
+          }
+
+          @Composable
+          private fun InfoRow(label: String, value: String) {
+              Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                  Text(label, color = TextDim, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                  Text(value, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+              }
+          }
+          MAGNETSCAN_EOF
+
+          mkdir -p app/src/main/java/de/magnetscan/audio
+          cat > app/src/main/java/de/magnetscan/audio/ToneFeedback.kt <<'MAGNETSCAN_EOF'
+          package de.magnetscan.audio
+
+          import android.media.AudioAttributes
+          import android.media.AudioFormat
+          import android.media.AudioTrack
+          import kotlin.math.PI
+          import kotlin.math.max
+          import kotlin.math.sin
+
+          /**
+           * Detektor-Ton: Tonhöhe und Pulsrate steigen mit der Signalstärke.
+           * Wird nur aus dem Haupt-Thread gesteuert.
+           */
+          class ToneFeedback {
+
+              /** 0..1, wird ständig aus der Oberfläche gesetzt. */
+              @Volatile
+              var level: Float = 0f
+
+              var enabled: Boolean = false
+                  set(value) {
+                      field = value
+                      if (value && !paused) startThread() else stopThread()
+                  }
+
+              private var paused = false
+
+              @Volatile
+              private var running = false
+              private var thread: Thread? = null
+
+              fun pause() {
+                  paused = true
+                  stopThread()
+              }
+
+              fun resume() {
+                  paused = false
+                  if (enabled) startThread()
+              }
+
+              private fun startThread() {
+                  if (thread != null) return
+                  running = true
+                  thread = Thread({ loop() }, "detector-tone").apply {
+                      priority = Thread.MAX_PRIORITY
+                      start()
+                  }
+              }
+
+              private fun stopThread() {
+                  running = false
+                  thread?.join(300)
+                  thread = null
+              }
+
+              private fun loop() {
+                  val sr = 44100
+                  val minBuf = AudioTrack.getMinBufferSize(sr, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+                  val track = try {
+                      AudioTrack.Builder()
+                          .setAudioAttributes(
+                              AudioAttributes.Builder()
+                                  .setUsage(AudioAttributes.USAGE_MEDIA)
+                                  .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                  .build(),
+                          )
+                          .setAudioFormat(
+                              AudioFormat.Builder()
+                                  .setSampleRate(sr)
+                                  .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                  .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                                  .build(),
+                          )
+                          .setBufferSizeInBytes(max(minBuf, 4096))
+                          .setTransferMode(AudioTrack.MODE_STREAM)
+                          .build()
+                  } catch (e: Exception) {
+                      return
+                  }
+
+                  val buf = ShortArray(512)
+                  var phase = 0.0
+                  var pulse = 0.0
+                  var amp = 0.0
+                  var freq = 200.0
+                  try {
+                      track.play()
+                      while (running) {
+                          val l = level.coerceIn(0f, 1f).toDouble()
+                          val targetAmp = if (l < 0.03) 0.0 else 0.15 + 0.55 * l
+                          val targetFreq = 220.0 + 1500.0 * l
+                          val pulseRate = 2.0 + 16.0 * l
+                          for (i in buf.indices) {
+                              amp += (targetAmp - amp) * 0.002
+                              freq += (targetFreq - freq) * 0.002
+                              phase += 2.0 * PI * freq / sr
+                              if (phase > 2.0 * PI) phase -= 2.0 * PI
+                              pulse += 2.0 * PI * pulseRate / sr
+                              if (pulse > 2.0 * PI) pulse -= 2.0 * PI
+                              val gate = 0.55 + 0.45 * sin(pulse)
+                              buf[i] = (sin(phase) * amp * gate * 26000.0).toInt().toShort()
+                          }
+                          track.write(buf, 0, buf.size)
+                      }
+                  } catch (_: Exception) {
+                  } finally {
+                      try {
+                          track.stop()
+                      } catch (_: Exception) {
+                      }
+                      track.release()
+                  }
+              }
+          }
+          MAGNETSCAN_EOF
+
+          mkdir -p app/src/main/res/xml
+          cat > app/src/main/res/xml/file_paths.xml <<'MAGNETSCAN_EOF'
           <?xml version="1.0" encoding="utf-8"?>
-          <resources>
-              <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
-                  <item name="android:windowBackground">@color/bg</item>
-                  <item name="android:statusBarColor">@color/bg</item>
-                  <item name="android:navigationBarColor">@color/bg</item>
-              </style>
-              <color name="bg">#0A1A13</color>
-          </resources>
-          EOF
-          cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml << 'EOF'
+          <paths>
+              <cache-path name="recordings" path="recordings/" />
+          </paths>
+          MAGNETSCAN_EOF
+
+          mkdir -p app/src/main/res/mipmap-anydpi-v26
+          cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'MAGNETSCAN_EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-              <background android:drawable="@drawable/ic_bg" />
-              <foreground android:drawable="@drawable/ic_fg" />
+              <background android:drawable="@drawable/ic_launcher_background" />
+              <foreground android:drawable="@drawable/ic_launcher_foreground" />
           </adaptive-icon>
-          EOF
-          cat > app/src/main/res/drawable/ic_bg.xml << 'EOF'
+          MAGNETSCAN_EOF
+
+          mkdir -p app/src/main/res/values
+          cat > app/src/main/res/values/colors.xml <<'MAGNETSCAN_EOF'
+          <resources>
+              <color name="bg">#FF070B1A</color>
+          </resources>
+          MAGNETSCAN_EOF
+
+          mkdir -p app/src/main/res/values
+          cat > app/src/main/res/values/strings.xml <<'MAGNETSCAN_EOF'
+          <resources>
+              <string name="app_name">MagnetScan</string>
+          </resources>
+          MAGNETSCAN_EOF
+
+          mkdir -p app/src/main/res/values
+          cat > app/src/main/res/values/themes.xml <<'MAGNETSCAN_EOF'
+          <resources>
+              <style name="Theme.MagnetScan" parent="android:Theme.Material.NoActionBar">
+                  <item name="android:windowBackground">@color/bg</item>
+                  <item name="android:statusBarColor">@android:color/transparent</item>
+                  <item name="android:navigationBarColor">@android:color/transparent</item>
+              </style>
+          </resources>
+          MAGNETSCAN_EOF
+
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ic_launcher_background.xml <<'MAGNETSCAN_EOF'
           <?xml version="1.0" encoding="utf-8"?>
-          <shape xmlns:android="http://schemas.android.com/apk/res/android">
-              <gradient android:angle="135" android:startColor="#7A1630" android:centerColor="#123A2A" android:endColor="#1F8A5B" />
-          </shape>
-          EOF
-          cat > app/src/main/res/drawable/ic_fg.xml << 'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:aapt="http://schemas.android.com/aapt"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <path android:pathData="M0,0h108v108h-108z">
+                  <aapt:attr name="android:fillColor">
+                      <gradient android:type="linear"
+                          android:startX="0" android:startY="0" android:endX="108" android:endY="108"
+                          android:startColor="#FF1A1F5C" android:endColor="#FF05060F" />
+                  </aapt:attr>
+              </path>
+          </vector>
+          MAGNETSCAN_EOF
+
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ic_launcher_foreground.xml <<'MAGNETSCAN_EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="108dp" android:height="108dp"
               android:viewportWidth="108" android:viewportHeight="108">
-              <path android:strokeColor="#FFE2A3" android:strokeWidth="2.2" android:fillColor="#00000000"
-                  android:pathData="M54,22.5 m-3.5,0 a3.5,3.5 0 1,0 7,0 a3.5,3.5 0 1,0 -7,0" />
-              <path android:fillColor="#FFD27A"
-                  android:pathData="M54,32 L59.29,46.72 L74.92,47.2 L62.56,56.78 L66.93,71.8 L54,63 L41.07,71.8 L45.44,56.78 L33.08,47.2 L48.71,46.72 Z" />
-              <path android:fillColor="#55FFFFFF"
-                  android:pathData="M54,32 L59.29,46.72 L54,48 L48.71,46.72 Z" />
+              <!-- Glasring -->
+              <path android:strokeColor="#664DE8FF" android:strokeWidth="2"
+                  android:pathData="M54,30a24,24 0,1 1,0 48a24,24 0,1 1,0 -48z" />
+              <!-- Hufeisenmagnet -->
+              <path android:strokeColor="#FF4DE8FF" android:strokeWidth="7" android:strokeLineCap="butt"
+                  android:pathData="M42,40 L42,56 A12,12 0,0 0 66,56 L66,40" />
+              <path android:fillColor="#FFFF4DB8" android:pathData="M38.5,36h7v7h-7z" />
+              <path android:fillColor="#FFFFFFFF" android:pathData="M62.5,36h7v7h-7z" />
           </vector>
-          EOF
-
-      - name: App-Oberfläche (HTML) erzeugen
-        run: |
-          cat > app/src/main/assets/index.html << 'EOF'
-          <!DOCTYPE html>
-          <html lang="de">
-          <head>
-          <meta charset="utf-8">
-          <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-          <title>Marktkasse</title>
-          <style>
-          :root{--text:#f4f7f5;--muted:rgba(244,247,245,.58);--gold:#ffd27a;--red:#ff5d73;--green:#5be3a1;--blue:#7ab8ff}
-          *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
-          html,body{min-height:100%}
-          body{font-family:system-ui,-apple-system,Roboto,"Segoe UI",sans-serif;color:var(--text);background:#07120d;overflow-x:hidden;-webkit-font-smoothing:antialiased;user-select:none;-webkit-user-select:none;padding:14px 14px 120px}
-          body[data-tab="kasse"]{padding-bottom:200px}
-          button{font:inherit;color:inherit;border:0;background:none;cursor:pointer}
-          input,textarea{user-select:text;-webkit-user-select:text}
-          .bg{position:fixed;inset:0;z-index:-1;overflow:hidden;background:radial-gradient(120% 80% at 10% 0%,#123a2a 0%,transparent 60%),radial-gradient(100% 70% at 100% 100%,#3a0f1d 0%,transparent 60%),#07120d}
-          .bg i{position:absolute;border-radius:50%;filter:blur(55px);opacity:.5;animation:float 20s ease-in-out infinite alternate}
-          .b1{width:320px;height:320px;background:#1f8a5b;top:-90px;left:-70px}
-          .b2{width:290px;height:290px;background:#b3243f;bottom:60px;right:-100px;animation-delay:-7s!important}
-          .b3{width:200px;height:200px;background:#d9a441;top:42%;left:25%;opacity:.25!important;animation-delay:-13s!important}
-          @keyframes float{to{transform:translate(40px,60px) scale(1.15)}}
-
-          .glass{position:relative;background:linear-gradient(145deg,rgba(255,255,255,.13),rgba(255,255,255,.035) 60%,rgba(255,255,255,.07));backdrop-filter:blur(22px) saturate(170%);-webkit-backdrop-filter:blur(22px) saturate(170%);border:1px solid rgba(255,255,255,.14);box-shadow:inset 0 1px 0 rgba(255,255,255,.3),inset 0 -1px 0 rgba(255,255,255,.04),inset 1px 0 0 rgba(255,255,255,.06),0 14px 34px -10px rgba(0,0,0,.55);border-radius:26px}
-          .glass::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;background:radial-gradient(120% 60% at 15% 0%,rgba(255,255,255,.16),transparent 45%)}
-
-          .top{display:flex;align-items:flex-end;justify-content:space-between;gap:10px;margin:6px 4px 18px}
-          .eyebrow{font-size:11px;letter-spacing:.13em;text-transform:uppercase;color:var(--muted);font-weight:700}
-          h1{font-size:34px;font-weight:800;letter-spacing:-.02em;line-height:1.1}
-          .pill{padding:10px 14px;border-radius:999px;font-size:12px;color:var(--muted);white-space:nowrap}
-          .pill b{color:var(--text);margin-left:5px;font-size:15px;font-variant-numeric:tabular-nums}
-
-          .view{display:none}
-          .view.active{display:block;animation:in .35s ease}
-          @keyframes in{from{opacity:0;transform:translateY(8px)}}
-
-          .grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
-          @media(min-width:600px){.grid{grid-template-columns:repeat(3,1fr)}}
-          .tile{display:flex;flex-direction:column;align-items:flex-start;padding:16px;min-height:136px;text-align:left;overflow:hidden;transition:transform .2s cubic-bezier(.3,1.6,.5,1)}
-          .tile:active{transform:scale(.95)}
-          .tile::before{content:"";position:absolute;width:100px;height:100px;border-radius:50%;background:var(--c,#fff);filter:blur(32px);opacity:.38;top:-28px;right:-28px;pointer-events:none}
-          .emo{font-size:34px;line-height:1;margin-bottom:auto;filter:drop-shadow(0 4px 10px rgba(0,0,0,.35))}
-          .nm{font-weight:700;font-size:16px;margin-top:14px;line-height:1.2}
-          .pr{color:var(--muted);font-size:14px;font-variant-numeric:tabular-nums;margin-top:2px}
-          .badge{position:absolute;top:12px;right:12px;min-width:30px;height:30px;padding:0 9px;border-radius:999px;display:grid;place-items:center;font-weight:800;font-size:15px;background:var(--c);color:#0b1a14;transform:scale(0);box-shadow:0 4px 14px -2px var(--c),inset 0 1px 0 rgba(255,255,255,.6);z-index:2}
-          .badge.on{transform:scale(1)}
-          .tile.pop{animation:pop .4s cubic-bezier(.3,1.6,.5,1)}
-          .tile.pop .badge{animation:bpop .4s cubic-bezier(.3,1.8,.5,1)}
-          @keyframes pop{35%{transform:scale(.94)}}
-          @keyframes bpop{0%{transform:scale(.4)}}
-          .tile.ghost{border-style:dashed;background:rgba(255,255,255,.025)}
-          .tile.ghost .emo{font-size:30px;color:var(--muted)}
-
-          .cartbar{position:fixed;left:12px;right:12px;bottom:90px;display:flex;align-items:center;gap:8px;padding:8px;border-radius:26px;z-index:20;transition:transform .4s cubic-bezier(.3,1.3,.5,1),opacity .3s}
-          body:not([data-tab="kasse"]) .cartbar{transform:translateY(40px);opacity:0;pointer-events:none}
-          .cart-info{flex:1;min-width:0;text-align:left;padding:4px 10px}
-          .ct-n{font-size:12px;color:var(--muted);font-weight:600}
-          .ct-t{font-size:25px;font-weight:800;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
-          .ct-hint{font-size:15px;font-weight:600}
-          .btn{padding:14px 18px;border-radius:18px;font-weight:700;font-size:15px;background:linear-gradient(180deg,rgba(255,255,255,.96),rgba(226,238,232,.88));color:#0b1a14;box-shadow:inset 0 1px 0 #fff,0 8px 20px -8px rgba(0,0,0,.6);transition:transform .15s,opacity .2s}
-          .btn:active{transform:scale(.95)}
-          .pay{padding:16px 18px}
-          .pay.bar{background:linear-gradient(180deg,#8ef5c3,#3fcf8a)}
-          .pay.card{background:linear-gradient(180deg,#b6d6ff,#6aa4ff)}
-          .cartbar.empty .pay{opacity:.3;pointer-events:none}
-          .btn.ghost{background:rgba(255,255,255,.08);color:var(--text);box-shadow:inset 0 1px 0 rgba(255,255,255,.18);border:1px solid rgba(255,255,255,.12)}
-          .btn.danger{background:linear-gradient(180deg,#ff9aa7,#ff5d73)}
-          .btn.ok{background:linear-gradient(180deg,#8ef5c3,#3fcf8a)}
-          .btn.small{padding:8px 13px;font-size:13px;border-radius:13px}
-
-          .tabbar{position:fixed;left:12px;right:12px;bottom:12px;height:66px;display:grid;grid-template-columns:repeat(4,1fr);padding:6px;border-radius:33px;z-index:21}
-          .lens{position:absolute;top:6px;bottom:6px;left:6px;width:calc((100% - 12px)/4);border-radius:27px;background:linear-gradient(180deg,rgba(255,255,255,.2),rgba(255,255,255,.08));box-shadow:inset 0 1px 0 rgba(255,255,255,.45),inset 0 0 0 1px rgba(255,255,255,.1),0 6px 16px rgba(0,0,0,.3);transition:transform .55s cubic-bezier(.34,1.45,.5,1)}
-          .tabbar button{position:relative;z-index:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font-size:11px;font-weight:700;color:var(--muted);transition:color .3s}
-          .tabbar button.active{color:var(--text)}
-          .tabbar svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
-
-          .scrim{position:fixed;inset:0;background:rgba(0,0,0,.5);opacity:0;pointer-events:none;transition:opacity .3s;z-index:30}
-          .sheet{position:fixed;left:8px;right:8px;bottom:8px;max-height:88vh;overflow:auto;padding:10px 18px 22px;border-radius:32px;z-index:31;transform:translateY(115%);visibility:hidden;transition:transform .5s cubic-bezier(.3,1.15,.5,1),visibility 0s .5s;background:linear-gradient(160deg,rgba(44,66,57,.82),rgba(18,28,24,.9))}
-          .sheet-open .scrim{opacity:1;pointer-events:auto}
-          .sheet-open .sheet{transform:none;visibility:visible;transition:transform .5s cubic-bezier(.3,1.15,.5,1),visibility 0s}
-          .grab{width:40px;height:5px;border-radius:9px;background:rgba(255,255,255,.3);margin:0 auto 14px}
-          .sheet h2{font-size:22px;margin-bottom:12px;letter-spacing:-.01em}
-
-          .field{display:block;margin:12px 0}
-          .field>span{display:block;font-size:12px;color:var(--muted);margin:0 0 7px 4px;font-weight:700;letter-spacing:.04em}
-          .field input,.field textarea{width:100%;padding:14px 16px;border-radius:16px;border:1px solid rgba(255,255,255,.14);background:rgba(0,0,0,.28);color:var(--text);font:inherit;font-size:17px;outline:none;box-shadow:inset 0 2px 6px rgba(0,0,0,.3)}
-          .field textarea{font-size:12px;height:140px;resize:none}
-          .field input:focus,.field textarea:focus{border-color:rgba(255,210,122,.6)}
-          .btns{display:flex;gap:10px;margin-top:18px}
-          .btns .btn{flex:1}
-
-          .row{display:flex;align-items:center;gap:12px;padding:12px 4px;border-bottom:1px solid rgba(255,255,255,.07);width:100%;text-align:left;font-size:15px}
-          .row:last-child{border-bottom:0}
-          .grow{flex:1;min-width:0}
-          .sub{display:block;margin-top:2px}
-          .muted{color:var(--muted);font-size:13px}
-          .center{text-align:center}
-          .emo-s{font-size:24px;width:34px;text-align:center;flex:none}
-          .chev{color:var(--muted);font-size:22px;line-height:1}
-          .ib{width:38px;height:38px;border-radius:13px;background:rgba(255,255,255,.1);font-size:20px;font-weight:700;box-shadow:inset 0 1px 0 rgba(255,255,255,.2);flex:none}
-          .q{min-width:24px;text-align:center;font-variant-numeric:tabular-nums}
-          .sumrow{display:flex;justify-content:space-between;align-items:baseline;padding:14px 4px 0;font-size:15px;color:var(--muted)}
-          .sumrow b{font-size:26px;color:var(--text);font-variant-numeric:tabular-nums}
-          .danger-row{color:#ff8a9a}
-
-          .chips{display:flex;gap:8px;overflow-x:auto;padding:2px 2px 14px;scrollbar-width:none}
-          .chips::-webkit-scrollbar{display:none}
-          .chip{flex:none;padding:9px 15px;border-radius:999px;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.12);font-size:14px;font-weight:700;color:var(--muted);white-space:nowrap;box-shadow:inset 0 1px 0 rgba(255,255,255,.12)}
-          .chip.on{background:rgba(255,255,255,.92);color:#0b1a14}
-          .card{padding:18px;margin-bottom:12px}
-          .hero{padding:22px;margin-bottom:12px;overflow:hidden}
-          .hero::before{content:"";position:absolute;width:240px;height:240px;right:-70px;top:-90px;background:radial-gradient(circle,#ffd27a,transparent 65%);opacity:.32;pointer-events:none}
-          .hero-num{font-size:46px;font-weight:800;letter-spacing:-.03em;margin:4px 0 16px;font-variant-numeric:tabular-nums;background:linear-gradient(180deg,#fff,#ffe2a3);-webkit-background-clip:text;background-clip:text;color:transparent}
-          .kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
-          .kpis div{padding:10px 12px;border-radius:16px;background:rgba(255,255,255,.06);box-shadow:inset 0 1px 0 rgba(255,255,255,.08)}
-          .kpis b{display:block;font-size:17px;font-variant-numeric:tabular-nums}
-          .kpis span{font-size:11px;color:var(--muted);font-weight:600}
-          .two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-          .num{font-size:24px;font-weight:800;margin:6px 0 10px;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
-          .meter{height:6px;border-radius:9px;background:rgba(255,255,255,.08);overflow:hidden}
-          .meter i{display:block;height:100%;border-radius:9px;background:var(--c)}
-          .card-h{display:flex;justify-content:space-between;align-items:center;font-weight:800;font-size:16px;margin-bottom:6px}
-          .rank{width:20px;color:var(--muted);font-weight:800;flex:none}
-          .tbar{height:5px;border-radius:9px;background:rgba(255,255,255,.08);margin-top:7px;overflow:hidden}
-          .tbar i{display:block;height:100%;background:var(--c,#ffd27a);border-radius:9px}
-          .hours{display:flex;align-items:flex-end;gap:5px;height:140px;padding-top:10px}
-          .hours .h{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;gap:6px}
-          .hours .h i{width:100%;border-radius:8px 8px 4px 4px;background:linear-gradient(180deg,#ffd27a,rgba(255,210,122,.2));min-height:3px;box-shadow:inset 0 1px 0 rgba(255,255,255,.5)}
-          .hours .h span{font-size:10px;color:var(--muted);font-weight:600}
-          .cash{display:flex;align-items:center;justify-content:space-between;gap:10px}
-          .empty-state{text-align:center;padding:60px 20px;color:var(--muted);line-height:1.5}
-          .empty-state div{font-size:52px;margin-bottom:12px}
-          .dayh{display:flex;justify-content:space-between;margin:18px 8px 8px;font-size:12px;color:var(--muted);font-weight:800;letter-spacing:.08em;text-transform:uppercase}
-          .dayh:first-child{margin-top:0}
-          .list{padding:4px 14px}
-          .tag{font-size:11px;padding:3px 8px;border-radius:999px;background:rgba(91,227,161,.15);color:var(--green);font-weight:700;margin-left:6px}
-          .tag.karte{background:rgba(122,184,255,.15);color:var(--blue)}
-          .time{font-variant-numeric:tabular-nums;font-weight:700;width:46px;flex:none}
-          .ellip{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-          .bigsum{text-align:center;font-size:46px;font-weight:800;margin:2px 0 10px;letter-spacing:-.03em;font-variant-numeric:tabular-nums}
-          .quick{justify-content:center;flex-wrap:wrap;padding:10px 0 2px}
-          .change{display:flex;justify-content:space-between;align-items:center;padding:16px 18px;border-radius:18px;background:rgba(255,255,255,.06);margin-top:8px;box-shadow:inset 0 1px 0 rgba(255,255,255,.08)}
-          .change span{color:var(--muted);font-weight:700}
-          .change b{font-size:30px;font-variant-numeric:tabular-nums}
-          .change.pos b{color:var(--green)}
-          .change.neg b{color:var(--red)}
-          .seg{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px;border-radius:17px;background:rgba(0,0,0,.28);margin-top:16px}
-          .seg button{padding:11px;border-radius:13px;font-weight:700;color:var(--muted)}
-          .seg button.on{background:rgba(255,255,255,.92);color:#0b1a14}
-          .emojis{display:flex;flex-wrap:wrap;gap:6px}
-          .em{width:42px;height:42px;border-radius:13px;font-size:22px;background:rgba(255,255,255,.06)}
-          .em.on{background:rgba(255,255,255,.25);box-shadow:inset 0 0 0 2px rgba(255,255,255,.7)}
-          .colors{display:flex;gap:11px;flex-wrap:wrap;padding-left:4px}
-          .sw{width:34px;height:34px;border-radius:50%;background:var(--c);box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 4px 12px -4px var(--c)}
-          .sw.on{outline:3px solid #fff;outline-offset:3px}
-          .foot{margin:18px 10px 0;line-height:1.5}
-
-          .toast{position:fixed;left:50%;top:14px;transform:translate(-50%,-160%);display:flex;align-items:center;gap:14px;padding:10px 10px 10px 18px;min-height:48px;border-radius:999px;z-index:40;transition:transform .5s cubic-bezier(.3,1.4,.5,1);white-space:nowrap;font-weight:700;font-size:14px;background:linear-gradient(145deg,rgba(44,66,57,.9),rgba(18,28,24,.92))}
-          .toast.show{transform:translate(-50%,0)}
-          .toast button{padding:8px 13px;border-radius:999px;background:rgba(255,255,255,.92);color:#0b1a14;font-weight:800;font-size:13px}
-          </style>
-          </head>
-          <body data-tab="kasse">
-          <div class="bg"><i class="b1"></i><i class="b2"></i><i class="b3"></i></div>
-
-          <header class="top">
-            <div>
-              <div class="eyebrow" id="evName">Weihnachtsmarkt</div>
-              <h1 id="title">Kasse</h1>
-            </div>
-            <div class="pill glass">Heute<b id="todaySum">0,00 €</b></div>
-          </header>
-
-          <main>
-            <section id="v-kasse" class="view active"><div class="grid" id="grid"></div></section>
-            <section id="v-stats" class="view"><div class="chips" id="dayChips"></div><div id="stats"></div></section>
-            <section id="v-history" class="view"><div id="history"></div></section>
-            <section id="v-settings" class="view"><div id="settings"></div></section>
-          </main>
-
-          <div class="cartbar glass empty" id="cartbar">
-            <button class="cart-info" id="cartInfo"></button>
-            <button class="btn pay bar" id="payBar">💶 Bar</button>
-            <button class="btn pay card" id="payCard">💳 Karte</button>
-          </div>
-
-          <nav class="tabbar glass" id="tabbar">
-            <div class="lens" id="lens"></div>
-            <button data-tab="kasse" class="active"><svg viewBox="0 0 24 24"><path d="M5 8h14l-1.2 12H6.2L5 8z"/><path d="M9 8V6.5a3 3 0 0 1 6 0V8"/></svg>Kasse</button>
-            <button data-tab="stats"><svg viewBox="0 0 24 24"><path d="M5 20v-8M11 20V5M17 20v-11M3 20h18"/></svg>Übersicht</button>
-            <button data-tab="history"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>Verlauf</button>
-            <button data-tab="settings"><svg viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/></svg>Mehr</button>
-          </nav>
-
-          <div class="scrim" id="scrim"></div>
-          <div class="sheet glass" id="sheet"><div class="grab"></div><div id="sheetBody"></div></div>
-          <div class="toast glass" id="toast"></div>
-
-          <script>
-          const $ = s => document.querySelector(s);
-          const $$ = s => Array.from(document.querySelectorAll(s));
-          const KEY = 'marktkasse_v1';
-          const EUR = new Intl.NumberFormat('de-DE', {style: 'currency', currency: 'EUR'});
-          const fmt = c => EUR.format((c || 0) / 100);
-          const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-          const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-          const pad = n => String(n).padStart(2, '0');
-          const dayKey = ts => { const d = new Date(ts); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); };
-          const todayKey = () => dayKey(Date.now());
-          const dLabel = k => { const p = k.split('-').map(Number); return new Date(p[0], p[1] - 1, p[2]).toLocaleDateString('de-DE', {weekday: 'short', day: 'numeric', month: 'short'}); };
-          const tLabel = ts => { const d = new Date(ts); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
-          const money2 = c => (c / 100).toFixed(2).replace('.', ',');
-          const parseMoney = s => { const v = parseFloat(String(s).replace(/[\s€]/g, '').replace(',', '.')); return isNaN(v) ? NaN : Math.round(v * 100); };
-
-          const COLORS = ['#ff5d73', '#5be3a1', '#ffd27a', '#7ab8ff', '#c79bff', '#ff9f5a', '#5ee0e6', '#ff7ac6'];
-          const EMOJIS = ['⭐', '❄️', '🎄', '🦌', '🎁', '✨', '🔔', '⛄', '🎅', '🍪', '❤️', '🌟', '🕯️', '🐱', '🐶', '🦊', '🔑', '🏷️'];
-          const DEFAULTS = [
-            {name: 'Stern', price: 500, emoji: '⭐'},
-            {name: 'Schneeflocke', price: 500, emoji: '❄️'},
-            {name: 'Tannenbaum', price: 600, emoji: '🎄'},
-            {name: 'Rentier', price: 700, emoji: '🦌'},
-            {name: 'Geschenk', price: 400, emoji: '🎁'},
-            {name: 'Namensanhänger', price: 800, emoji: '✨'}
-          ];
-          const fresh = () => ({
-            products: DEFAULTS.map((p, i) => Object.assign({id: uid() + i, color: COLORS[i % COLORS.length]}, p)),
-            sales: [], startCash: 0, eventName: 'Weihnachtsmarkt'
-          });
-
-          let db = null;
-          try { db = JSON.parse(localStorage.getItem(KEY)); } catch (e) {}
-          if (!db || !Array.isArray(db.products) || !Array.isArray(db.sales)) db = fresh();
-          function save() {
-            try { localStorage.setItem(KEY, JSON.stringify(db)); }
-            catch (e) { toast('⚠️ Speichern fehlgeschlagen!'); }
-          }
-
-          function haptic() { try { if (window.Android && Android.haptic) Android.haptic(); else if (navigator.vibrate) navigator.vibrate(8); } catch (e) {} }
-          function shareText(text, title) {
-            haptic();
-            if (window.Android && Android.share) { Android.share(text, title); return; }
-            if (navigator.share) { navigator.share({title: title, text: text}).catch(() => {}); return; }
-            if (navigator.clipboard) navigator.clipboard.writeText(text).then(() => toast('In Zwischenablage kopiert'));
-          }
-
-          /* ---------- Toast ---------- */
-          let toastTimer;
-          function toast(msg, actLabel, act) {
-            const t = $('#toast');
-            t.innerHTML = '<span>' + msg + '</span>' + (actLabel ? '<button id="toastAct">' + actLabel + '</button>' : '');
-            t.classList.add('show');
-            if (actLabel) $('#toastAct').onclick = () => { t.classList.remove('show'); act(); };
-            clearTimeout(toastTimer);
-            toastTimer = setTimeout(() => t.classList.remove('show'), actLabel ? 5000 : 2200);
-          }
-
-          /* ---------- Sheet ---------- */
-          let sheet = null;
-          function openSheet(render, click) { sheet = {render: render, click: click}; $('#sheetBody').innerHTML = render(); $('#sheet').scrollTop = 0; document.body.classList.add('sheet-open'); }
-          function refreshSheet() { if (sheet) $('#sheetBody').innerHTML = sheet.render(); }
-          function closeSheet() { document.body.classList.remove('sheet-open'); sheet = null; if (document.activeElement) document.activeElement.blur(); }
-          $('#sheetBody').addEventListener('click', e => { const b = e.target.closest('button'); if (b && sheet && sheet.click) sheet.click(b, e); });
-          $('#scrim').onclick = closeSheet;
-          function arm(b, target) {
-            target = target || b;
-            if (b.dataset.armed) return true;
-            b.dataset.armed = '1';
-            const old = target.textContent;
-            target.textContent = 'Sicher? Nochmal tippen';
-            setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; target.textContent = old; } }, 3000);
-            return false;
-          }
-          function promptSheet(title, label, val, mode, onSave) {
-            openSheet(() => '<h2>' + title + '</h2><label class="field"><span>' + label + '</span><input id="pIn" inputmode="' + mode + '" value="' + esc(val) + '"></label>' +
-              '<div class="btns"><button class="btn ghost" data-act="close">Abbrechen</button><button class="btn" data-act="ok">Speichern</button></div>',
-              b => {
-                if (b.dataset.act === 'close') closeSheet();
-                if (b.dataset.act === 'ok' && onSave($('#pIn').value) !== false) { save(); closeSheet(); renderAll(); toast('Gespeichert ✓'); }
-              });
-            setTimeout(() => { const i = $('#pIn'); if (i) i.focus(); }, 350);
-          }
-
-          /* ---------- Warenkorb ---------- */
-          let cart = {};
-          let customItems = [];
-          function cartLines() {
-            const lines = [];
-            db.products.forEach(p => { const q = cart[p.id]; if (q > 0) lines.push({pid: p.id, name: p.name, emoji: p.emoji, price: p.price, qty: q}); });
-            customItems.forEach((c, i) => lines.push({pid: 'custom', ci: i, name: c.name, emoji: '💶', price: c.price, qty: 1}));
-            return lines;
-          }
-          const cartTotal = () => cartLines().reduce((s, l) => s + l.price * l.qty, 0);
-          const cartCount = () => cartLines().reduce((s, l) => s + l.qty, 0);
-
-          function renderGrid(popId) {
-            $('#grid').innerHTML = db.products.map(p =>
-              '<button class="tile glass' + (p.id === popId ? ' pop' : '') + '" data-pid="' + p.id + '" style="--c:' + p.color + '">' +
-              '<span class="badge' + (cart[p.id] ? ' on' : '') + '">' + (cart[p.id] || '') + '</span>' +
-              '<span class="emo">' + esc(p.emoji) + '</span><span class="nm">' + esc(p.name) + '</span><span class="pr">' + fmt(p.price) + '</span></button>'
-            ).join('') +
-            '<button class="tile glass ghost" data-act="custom"><span class="emo">＋</span><span class="nm">Freier Betrag</span><span class="pr">Sonstiges</span></button>';
-          }
-          function renderCart() {
-            const n = cartCount();
-            $('#cartbar').classList.toggle('empty', n === 0);
-            $('#cartInfo').innerHTML = n
-              ? '<div class="ct-n">' + n + ' Artikel · antippen zum Bearbeiten</div><div class="ct-t">' + fmt(cartTotal()) + '</div>'
-              : '<div class="ct-n">Warenkorb leer</div><div class="ct-hint">Produkt antippen 👆</div>';
-          }
-          $('#grid').addEventListener('click', e => {
-            const b = e.target.closest('button'); if (!b) return;
-            if (b.dataset.act === 'custom') return openCustom();
-            const id = b.dataset.pid;
-            cart[id] = (cart[id] || 0) + 1;
-            haptic(); renderGrid(id); renderCart();
-          });
-          $('#cartInfo').onclick = openCart;
-          $('#payBar').onclick = openBar;
-          $('#payCard').onclick = () => checkout('karte');
-
-          function openCart() {
-            if (!cartCount()) return;
-            openSheet(() => {
-              const ls = cartLines();
-              return '<h2>Warenkorb</h2>' + ls.map(l =>
-                '<div class="row"><span class="emo-s">' + esc(l.emoji) + '</span><span class="grow">' + esc(l.name) + '<span class="muted sub">' + fmt(l.price) + '</span></span>' +
-                (l.pid === 'custom'
-                  ? '<button class="ib" data-ci="' + l.ci + '" data-d="-1">✕</button>'
-                  : '<button class="ib" data-pid="' + l.pid + '" data-d="-1">−</button><b class="q">' + l.qty + '</b><button class="ib" data-pid="' + l.pid + '" data-d="1">+</button>') +
-                '</div>').join('') +
-                '<div class="sumrow"><span>Summe</span><b>' + fmt(cartTotal()) + '</b></div>' +
-                '<div class="btns"><button class="btn ghost" data-act="clear">Leeren</button><button class="btn" data-act="close">Fertig</button></div>';
-            }, b => {
-              const a = b.dataset.act;
-              if (a === 'clear') { cart = {}; customItems = []; closeSheet(); }
-              else if (a === 'close') closeSheet();
-              else if (b.dataset.d) {
-                if (b.dataset.ci !== undefined) customItems.splice(+b.dataset.ci, 1);
-                else cart[b.dataset.pid] = Math.max(0, (cart[b.dataset.pid] || 0) + Number(b.dataset.d));
-                haptic();
-                if (!cartCount()) closeSheet(); else refreshSheet();
-              }
-              renderGrid(); renderCart();
-            });
-          }
-          function openCustom() {
-            openSheet(() => '<h2>Freier Betrag</h2>' +
-              '<label class="field"><span>Betrag (€)</span><input id="cAmt" inputmode="decimal" placeholder="0,00"></label>' +
-              '<label class="field"><span>Bezeichnung (optional)</span><input id="cName" placeholder="z. B. Sonderanfertigung"></label>' +
-              '<div class="btns"><button class="btn ghost" data-act="close">Abbrechen</button><button class="btn" data-act="add">Hinzufügen</button></div>',
-              b => {
-                if (b.dataset.act === 'close') closeSheet();
-                if (b.dataset.act === 'add') {
-                  const c = parseMoney($('#cAmt').value);
-                  if (!(c > 0)) { toast('Bitte Betrag eingeben'); return; }
-                  customItems.push({name: $('#cName').value.trim() || 'Sonstiges', price: c});
-                  closeSheet(); haptic(); renderCart();
-                }
-              });
-            setTimeout(() => $('#cAmt').focus(), 350);
-          }
-          function openBar() {
-            const t = cartTotal(); if (!cartCount()) return;
-            let given = null;
-            const opts = Array.from(new Set([t, Math.ceil(t / 500) * 500, Math.ceil(t / 1000) * 1000, 2000, 5000, 10000]))
-              .filter(v => v >= t).sort((a, b) => a - b).slice(0, 5);
-            const showChange = () => {
-              const el = $('#chg'); if (!el) return;
-              if (given == null || isNaN(given)) { el.className = 'change'; el.innerHTML = '<span>Rückgeld</span><b>–</b>'; return; }
-              const r = given - t;
-              el.className = 'change ' + (r < 0 ? 'neg' : 'pos');
-              el.innerHTML = r < 0 ? '<span>Es fehlen</span><b>' + fmt(-r) + '</b>' : '<span>Rückgeld</span><b>' + fmt(r) + '</b>';
-            };
-            openSheet(() => '<h2>Barzahlung</h2><div class="bigsum">' + fmt(t) + '</div><div class="muted center">Kunde gibt …</div>' +
-              '<div class="chips quick">' + opts.map(v => '<button class="chip" data-g="' + v + '">' + (v === t ? 'Passend' : fmt(v)) + '</button>').join('') + '</div>' +
-              '<label class="field"><span>Anderer Betrag</span><input id="gIn" inputmode="decimal" placeholder="0,00"></label>' +
-              '<div class="change" id="chg"><span>Rückgeld</span><b>–</b></div>' +
-              '<div class="btns"><button class="btn ghost" data-act="close">Zurück</button><button class="btn ok" data-act="done">✓ Verkauf speichern</button></div>',
-              b => {
-                if (b.dataset.g) {
-                  given = Number(b.dataset.g); $('#gIn').value = '';
-                  $$('.quick .chip').forEach(c => c.classList.toggle('on', c === b));
-                  haptic(); showChange();
-                } else if (b.dataset.act === 'close') closeSheet();
-                else if (b.dataset.act === 'done') checkout('bar');
-              });
-            $('#gIn').addEventListener('input', e => { given = parseMoney(e.target.value); $$('.quick .chip').forEach(c => c.classList.remove('on')); showChange(); });
-          }
-          function checkout(pay) {
-            const lines = cartLines(); if (!lines.length) return;
-            const sale = {id: uid(), t: Date.now(), pay: pay,
-              items: lines.map(l => ({pid: l.pid, name: l.name, emoji: l.emoji, price: l.price, qty: l.qty})), total: cartTotal()};
-            db.sales.push(sale); save();
-            cart = {}; customItems = [];
-            closeSheet(); haptic(); renderAll();
-            toast((pay === 'bar' ? '💶 ' : '💳 ') + fmt(sale.total) + ' gespeichert', 'Rückgängig', () => {
-              db.sales = db.sales.filter(s => s.id !== sale.id); save();
-              sale.items.forEach(it => {
-                if (it.pid === 'custom') customItems.push({name: it.name, price: it.price});
-                else if (db.products.some(p => p.id === it.pid)) cart[it.pid] = (cart[it.pid] || 0) + it.qty;
-              });
-              renderAll(); toast('Verkauf zurück im Warenkorb');
-            });
-          }
-
-          /* ---------- Auswertung ---------- */
-          let statDay = 'today';
-          function salesFor(day) {
-            if (day === 'all') return db.sales;
-            const k = day === 'today' ? todayKey() : day;
-            return db.sales.filter(s => dayKey(s.t) === k);
-          }
-          function agg(S) {
-            const r = {total: 0, n: S.length, items: 0, bar: 0, card: 0, top: [], hours: new Array(24).fill(0)};
-            const map = {};
-            S.forEach(s => {
-              r.total += s.total;
-              if (s.pay === 'bar') r.bar += s.total; else r.card += s.total;
-              r.hours[new Date(s.t).getHours()] += s.total;
-              s.items.forEach(it => {
-                r.items += it.qty;
-                const k = it.pid === 'custom' ? 'c:' + it.name : it.pid;
-                const p = db.products.find(x => x.id === it.pid);
-                if (!map[k]) map[k] = {name: p ? p.name : it.name, emoji: p ? p.emoji : it.emoji, color: p ? p.color : '#ffd27a', qty: 0, rev: 0};
-                map[k].qty += it.qty; map[k].rev += it.price * it.qty;
-              });
-            });
-            r.top = Object.values(map).sort((a, b) => b.rev - a.rev);
-            return r;
-          }
-          function dayName(day) { return day === 'all' ? 'Gesamt' : day === 'today' ? 'Heute' : dLabel(day); }
-          function renderStats() {
-            const tk = todayKey();
-            const days = Array.from(new Set(db.sales.map(s => dayKey(s.t)))).filter(k => k !== tk).sort().reverse();
-            const chips = [['today', 'Heute']].concat(days.map(d => [d, dLabel(d)]), [['all', 'Gesamt']]);
-            $('#dayChips').innerHTML = chips.map(c => '<button class="chip' + (statDay === c[0] ? ' on' : '') + '" data-day="' + c[0] + '">' + c[1] + '</button>').join('');
-            const S = salesFor(statDay);
-            const a = agg(S);
-            if (!S.length) {
-              $('#stats').innerHTML = '<div class="empty-state"><div>🎄</div>Noch keine Verkäufe ' + (statDay === 'all' ? '' : 'an diesem Tag') + '.<br>Los geht\'s an der Kasse!</div>';
-              return;
-            }
-            const pct = v => a.total ? Math.round(v / a.total * 100) : 0;
-            const maxTop = a.top.length ? a.top[0].rev : 1;
-            const used = a.hours.map((v, i) => v ? i : -1).filter(i => i >= 0);
-            let lo = used[0], hi = used[used.length - 1];
-            while (hi - lo < 5) { if (lo > 0) lo--; if (hi - lo < 5 && hi < 23) hi++; }
-            const maxH = Math.max.apply(null, a.hours);
-            let hoursHtml = '';
-            for (let h = lo; h <= hi; h++) hoursHtml += '<div class="h"><i style="height:' + Math.max(2, Math.round(a.hours[h] / maxH * 82)) + '%"></i><span>' + h + '</span></div>';
-            const single = statDay !== 'all';
-            $('#stats').innerHTML =
-              '<div class="hero glass"><div class="eyebrow">Umsatz · ' + dayName(statDay) + '</div><div class="hero-num">' + fmt(a.total) + '</div>' +
-              '<div class="kpis"><div><b>' + a.n + '</b><span>Verkäufe</span></div><div><b>' + a.items + '</b><span>Anhänger</span></div><div><b>' + fmt(a.n ? Math.round(a.total / a.n) : 0) + '</b><span>Ø pro Kunde</span></div></div></div>' +
-              '<div class="two"><div class="glass card"><div class="eyebrow">💶 Bar · ' + pct(a.bar) + '%</div><div class="num">' + fmt(a.bar) + '</div><div class="meter" style="--c:var(--green)"><i style="width:' + pct(a.bar) + '%"></i></div></div>' +
-              '<div class="glass card"><div class="eyebrow">💳 Karte · ' + pct(a.card) + '%</div><div class="num">' + fmt(a.card) + '</div><div class="meter" style="--c:var(--blue)"><i style="width:' + pct(a.card) + '%"></i></div></div></div>' +
-              (single ? '<div class="glass card cash"><div><div class="eyebrow">Soll in der Kasse</div><div class="num">' + fmt(db.startCash + a.bar) + '</div><div class="muted">' + fmt(db.startCash) + ' Wechselgeld + ' + fmt(a.bar) + ' bar</div></div><button class="btn small ghost" data-act="setcash">Wechselgeld</button></div>' : '') +
-              '<div class="glass card"><div class="card-h">Top-Produkte</div>' + a.top.map((p, i) =>
-                '<div class="row"><span class="rank">' + (i + 1) + '</span><span class="emo-s">' + esc(p.emoji) + '</span><span class="grow"><span class="ellip" style="display:block">' + esc(p.name) + ' <span class="muted">× ' + p.qty + '</span></span><span class="tbar" style="display:block;--c:' + p.color + '"><i style="width:' + Math.round(p.rev / maxTop * 100) + '%"></i></span></span><b>' + fmt(p.rev) + '</b></div>').join('') + '</div>' +
-              '<div class="glass card"><div class="card-h">Umsatz nach Uhrzeit</div><div class="hours">' + hoursHtml + '</div></div>' +
-              '<div class="btns" style="margin-top:4px"><button class="btn ghost" data-act="sharesum">📤 ' + (single ? 'Tagesabschluss' : 'Gesamtabschluss') + ' teilen</button></div>';
-          }
-          function summaryText(day) {
-            const a = agg(salesFor(day));
-            const lines = ['🎄 ' + db.eventName + ' – Abschluss ' + dayName(day) + (day === 'today' ? ' (' + dLabel(todayKey()) + ')' : ''), '',
-              'Umsatz: ' + fmt(a.total), 'Verkäufe: ' + a.n + ' · Artikel: ' + a.items,
-              'Bar: ' + fmt(a.bar) + ' · Karte: ' + fmt(a.card)];
-            if (day !== 'all') lines.push('Soll in der Kasse: ' + fmt(db.startCash + a.bar));
-            lines.push('', 'Produkte:');
-            a.top.forEach(p => lines.push('• ' + p.qty + '× ' + p.name + ': ' + fmt(p.rev)));
-            return lines.join('\n');
-          }
-          function editCash() {
-            promptSheet('Wechselgeld', 'Startbestand in der Kasse (€)', money2(db.startCash), 'decimal', v => {
-              const c = parseMoney(v); if (isNaN(c) || c < 0) { toast('Ungültiger Betrag'); return false; } db.startCash = c;
-            });
-          }
-          $('#v-stats').addEventListener('click', e => {
-            const b = e.target.closest('button'); if (!b) return;
-            if (b.dataset.day) { statDay = b.dataset.day; haptic(); renderStats(); }
-            if (b.dataset.act === 'setcash') editCash();
-            if (b.dataset.act === 'sharesum') shareText(summaryText(statDay), 'Marktkasse Abschluss');
-          });
-
-          /* ---------- Verlauf ---------- */
-          function renderHistory() {
-            if (!db.sales.length) { $('#history').innerHTML = '<div class="empty-state"><div>🧾</div>Hier erscheinen alle Verkäufe.</div>'; return; }
-            const groups = {};
-            db.sales.slice().sort((a, b) => b.t - a.t).forEach(s => { const k = dayKey(s.t); (groups[k] = groups[k] || []).push(s); });
-            $('#history').innerHTML = Object.keys(groups).sort().reverse().map(k => {
-              const g = groups[k];
-              return '<div class="dayh"><span>' + (k === todayKey() ? 'Heute' : dLabel(k)) + ' · ' + g.length + '</span><span>' + fmt(g.reduce((s, x) => s + x.total, 0)) + '</span></div>' +
-                '<div class="glass list">' + g.map(s =>
-                  '<button class="row" data-sale="' + s.id + '"><span class="time">' + tLabel(s.t) + '</span><span class="grow ellip">' +
-                  esc(s.items.map(it => it.qty + '× ' + it.name).join(', ')) + '</span><b>' + fmt(s.total) + '</b><span class="tag ' + s.pay + '">' + (s.pay === 'bar' ? 'Bar' : 'Karte') + '</span></button>').join('') + '</div>';
-            }).join('');
-          }
-          function openSale(id) {
-            const s = db.sales.find(x => x.id === id); if (!s) return;
-            openSheet(() => '<h2>Verkauf · ' + tLabel(s.t) + ' Uhr</h2><div class="muted" style="margin:-6px 0 8px">' + dLabel(dayKey(s.t)) + '</div>' +
-              s.items.map(it => '<div class="row"><span class="emo-s">' + esc(it.emoji || '•') + '</span><span class="grow">' + it.qty + '× ' + esc(it.name) + '<span class="muted sub">je ' + fmt(it.price) + '</span></span><b>' + fmt(it.price * it.qty) + '</b></div>').join('') +
-              '<div class="sumrow"><span>Summe</span><b>' + fmt(s.total) + '</b></div>' +
-              '<div class="seg"><button class="' + (s.pay === 'bar' ? 'on' : '') + '" data-pay="bar">💶 Bar</button><button class="' + (s.pay === 'karte' ? 'on' : '') + '" data-pay="karte">💳 Karte</button></div>' +
-              '<div class="btns"><button class="btn danger" data-act="del">Löschen</button><button class="btn" data-act="close">Fertig</button></div>',
-              b => {
-                if (b.dataset.pay) { s.pay = b.dataset.pay; save(); haptic(); refreshSheet(); renderAll(); }
-                else if (b.dataset.act === 'close') closeSheet();
-                else if (b.dataset.act === 'del') {
-                  if (!arm(b)) return;
-                  db.sales = db.sales.filter(x => x.id !== id); save(); closeSheet(); renderAll(); toast('Verkauf gelöscht');
-                }
-              });
-          }
-          $('#history').addEventListener('click', e => { const b = e.target.closest('[data-sale]'); if (b) openSale(b.dataset.sale); });
-
-          /* ---------- Einstellungen ---------- */
-          function renderSettings() {
-            const row = (act, icon, label, sub, cls) => '<button class="row ' + (cls || '') + '" data-act="' + act + '">' + (icon ? '<span class="emo-s">' + icon + '</span>' : '') +
-              '<span class="grow">' + label + (sub ? '<span class="muted sub">' + sub + '</span>' : '') + '</span><span class="chev">›</span></button>';
-            $('#settings').innerHTML =
-              '<div class="glass card"><div class="card-h">Produkte & Preise<button class="btn small" data-act="addprod">+ Neu</button></div>' +
-              (db.products.map(p => '<button class="row" data-edit="' + p.id + '"><span class="emo-s">' + esc(p.emoji) + '</span><span class="grow">' + esc(p.name) + '</span><b>' + fmt(p.price) + '</b><span class="chev">›</span></button>').join('') || '<div class="muted">Noch keine Produkte</div>') + '</div>' +
-              '<div class="glass card"><div class="card-h">Kasse</div>' +
-              row('evname', '📍', 'Name des Markts', esc(db.eventName)) +
-              row('setcash', '🪙', 'Wechselgeld (Startbestand)', fmt(db.startCash)) + '</div>' +
-              '<div class="glass card"><div class="card-h">Daten sichern</div>' +
-              row('csv', '📄', 'Alle Umsätze als CSV teilen', 'Für Excel / Google Sheets') +
-              row('backup', '💾', 'Backup teilen', 'Komplette Daten als Text') +
-              row('restore', '♻️', 'Backup einspielen', 'Backup-Text einfügen') +
-              row('reset', '🗑️', 'Alle Verkäufe löschen', '', 'danger-row') + '</div>' +
-              '<p class="muted center foot">Alle Daten bleiben nur auf diesem Handy.<br>Tipp: Abends „Backup teilen“ und euch selbst schicken.</p>';
-          }
-          function editProduct(id) {
-            const p = id ? db.products.find(x => x.id === id) : {name: '', price: 500, emoji: '⭐', color: COLORS[db.products.length % COLORS.length]};
-            if (!p) return;
-            let emoji = p.emoji, color = p.color;
-            const emojis = EMOJIS.indexOf(emoji) < 0 ? [emoji].concat(EMOJIS) : EMOJIS;
-            openSheet(() => '<h2>' + (id ? 'Produkt bearbeiten' : 'Neues Produkt') + '</h2>' +
-              '<label class="field"><span>Name</span><input id="pN" value="' + esc(p.name) + '" placeholder="z. B. Stern"></label>' +
-              '<label class="field"><span>Preis (€)</span><input id="pP" inputmode="decimal" value="' + money2(p.price) + '"></label>' +
-              '<div class="field"><span>Symbol</span><div class="emojis">' + emojis.map(e => '<button class="em' + (e === emoji ? ' on' : '') + '" data-e="' + e + '">' + e + '</button>').join('') + '</div></div>' +
-              '<div class="field"><span>Farbe</span><div class="colors">' + COLORS.map(c => '<button class="sw' + (c === color ? ' on' : '') + '" data-c="' + c + '" style="--c:' + c + '"></button>').join('') + '</div></div>' +
-              '<div class="btns">' + (id ? '<button class="btn danger" data-act="del">Löschen</button>' : '<button class="btn ghost" data-act="close">Abbrechen</button>') + '<button class="btn" data-act="save">Speichern</button></div>',
-              b => {
-                if (b.dataset.e) { emoji = b.dataset.e; $$('.em').forEach(x => x.classList.toggle('on', x === b)); }
-                else if (b.dataset.c) { color = b.dataset.c; $$('.sw').forEach(x => x.classList.toggle('on', x === b)); }
-                else if (b.dataset.act === 'close') closeSheet();
-                else if (b.dataset.act === 'del') {
-                  if (!arm(b)) return;
-                  db.products = db.products.filter(x => x.id !== id); delete cart[id];
-                  save(); closeSheet(); renderAll(); toast('Produkt gelöscht');
-                } else if (b.dataset.act === 'save') {
-                  const name = $('#pN').value.trim(), price = parseMoney($('#pP').value);
-                  if (!name) { toast('Bitte Namen eingeben'); return; }
-                  if (isNaN(price) || price < 0) { toast('Bitte gültigen Preis eingeben'); return; }
-                  if (id) Object.assign(p, {name: name, price: price, emoji: emoji, color: color});
-                  else db.products.push({id: uid(), name: name, price: price, emoji: emoji, color: color});
-                  save(); closeSheet(); renderAll(); toast('Gespeichert ✓');
-                }
-              });
-          }
-          function csvText() {
-            const rows = [['Datum', 'Uhrzeit', 'Bon', 'Produkt', 'Menge', 'Einzelpreis', 'Summe', 'Zahlart']];
-            db.sales.slice().sort((a, b) => a.t - b.t).forEach((s, i) => s.items.forEach(it =>
-              rows.push([new Date(s.t).toLocaleDateString('de-DE'), tLabel(s.t), i + 1, it.name, it.qty, money2(it.price), money2(it.price * it.qty), s.pay === 'bar' ? 'Bar' : 'Karte'])));
-            return rows.map(r => r.map(c => { c = String(c); return /[;"\n]/.test(c) ? '"' + c.replace(/"/g, '""') + '"' : c; }).join(';')).join('\n');
-          }
-          function openRestore() {
-            openSheet(() => '<h2>Backup einspielen</h2><div class="muted">Füge den Backup-Text ein. Achtung: Die aktuellen Daten werden ersetzt.</div>' +
-              '<label class="field"><span>Backup-Text</span><textarea id="rIn" placeholder="{&quot;products&quot;: …}"></textarea></label>' +
-              '<div class="btns"><button class="btn ghost" data-act="close">Abbrechen</button><button class="btn" data-act="go">Einspielen</button></div>',
-              b => {
-                if (b.dataset.act === 'close') closeSheet();
-                if (b.dataset.act === 'go') {
-                  let d; try { d = JSON.parse($('#rIn').value); } catch (e) {}
-                  if (!d || !Array.isArray(d.products) || !Array.isArray(d.sales)) { toast('Ungültiges Backup'); return; }
-                  if (!arm(b)) return;
-                  db = Object.assign(fresh(), d); cart = {}; customItems = [];
-                  save(); closeSheet(); renderAll(); toast('Backup eingespielt ✓');
-                }
-              });
-          }
-          $('#settings').addEventListener('click', e => {
-            const b = e.target.closest('button'); if (!b) return;
-            if (b.dataset.edit) return editProduct(b.dataset.edit);
-            switch (b.dataset.act) {
-              case 'addprod': editProduct(null); break;
-              case 'evname': promptSheet('Name des Markts', 'Name', db.eventName, 'text', v => { db.eventName = v.trim() || 'Weihnachtsmarkt'; }); break;
-              case 'setcash': editCash(); break;
-              case 'csv': if (!db.sales.length) toast('Noch keine Verkäufe'); else shareText(csvText(), 'Marktkasse Umsätze'); break;
-              case 'backup': shareText(JSON.stringify(db), 'Marktkasse Backup ' + todayKey()); break;
-              case 'restore': openRestore(); break;
-              case 'reset':
-                if (!arm(b, b.querySelector('.grow'))) return;
-                db.sales = []; save(); renderAll(); toast('Alle Verkäufe gelöscht'); break;
-            }
-          });
-
-          /* ---------- Navigation ---------- */
-          const TABS = ['kasse', 'stats', 'history', 'settings'];
-          const TITLES = {kasse: 'Kasse', stats: 'Übersicht', history: 'Verlauf', settings: 'Einstellungen'};
-          let tab = 'kasse';
-          function setTab(t) {
-            tab = t;
-            $$('.view').forEach(v => v.classList.toggle('active', v.id === 'v-' + t));
-            $$('#tabbar button').forEach(b => b.classList.toggle('active', b.dataset.tab === t));
-            $('#lens').style.transform = 'translateX(' + (TABS.indexOf(t) * 100) + '%)';
-            $('#title').textContent = TITLES[t];
-            document.body.dataset.tab = t;
-            renderAll(); window.scrollTo(0, 0);
-          }
-          $('#tabbar').addEventListener('click', e => { const b = e.target.closest('button'); if (b && b.dataset.tab !== tab) { haptic(); setTab(b.dataset.tab); } });
-
-          function renderAll() {
-            $('#evName').textContent = db.eventName;
-            $('#todaySum').textContent = fmt(salesFor('today').reduce((s, x) => s + x.total, 0));
-            renderGrid(); renderCart();
-            if (tab === 'stats') renderStats();
-            if (tab === 'history') renderHistory();
-            if (tab === 'settings') renderSettings();
-          }
-          window.handleBack = function () {
-            if (document.body.classList.contains('sheet-open')) { closeSheet(); return true; }
-            if (tab !== 'kasse') { setTab('kasse'); return true; }
-            return false;
-          };
-          renderAll();
-          </script>
-          </body>
-          </html>
-          EOF
-
-      - name: Fester Signatur-Schlüssel (damit Updates ohne Datenverlust installierbar sind)
-        run: |
-          mkdir -p ~/.android
-          cat << 'EOF' | base64 -d > ~/.android/debug.keystore
-          /u3+7QAAAAIAAAABAAAAAQAPYW5kcm9pZGRlYnVna2V5AAABoh76mLcAAAUBMIIE/TAMBgorBgEE
-          ASoCEQEBBIIE6zug7Me9ta8OEowp1AuJhijVotbCY+QmufKsLUIE0w//JM173Fj6G7hkjewsC32q
-          QBiEzCjq8alDgmNTMV4MIkRkq22WMWBDMaKhVzCentsNHfxdqKV2WNu+r09Q0yW3MHS+GJbzKJ7J
-          FgExw847gsUKe620vH21UsfVpM1bUF4iH65ko++LqMDex25HRgRRNuWk7ZoWQhiTriuq+7AyryCo
-          HbHeQJOWyhtSz1GTpvEPaeTiCNV1zZXJOQUTEBvxV0+0I0k9qF/JwbF0+hyudcpeE/FGc955KYwj
-          YaxB3fetunIAL3vRVkWC2PtdwE8iaB9TlsHclUByK+v3SxAbkXoU6MjZy99y4AcB+zZz6kKyWpIb
-          sxBz2tg1IoggoH0qox8+p9bEuH6U6Atzh/tWva/Go99vIjz+3OwC5Qww6C4gTpv0jyIsgOv++24g
-          oz4uFxcV2DaPnXF+tbvgRYECq3G+u0n6yjrzNfEpDl0G2Y1ALnRuJfmeicwsQWshf/nA2XCMl+Cy
-          ql8Ra1TTCLnKEkDOSYKBfdm/V1SqoIIzq/MF014mWssi9lpTAOxrsvYj4/0ePokMLMpz0ivMvFl6
-          bxZ/8qFHX8j4paqYfrN6qZ3JxvmcyizetNtV3UiLZjhvu2NxiiO1M994fXASIFwfUBLxtOrNnyGL
-          SoZbtTuGXaqo3iRgzzoZcma0G4UUmfNlQcZmdvDsw1d+P88LtxTmJ8yiOCj3Qp85lBUFCSj4FUHv
-          TuFfzLtFzSFUB3ymQjTJuv2z9wl/pv+JtuXyNrXJ/PW91hNAGo7FXvvv+JibDI/KHCaYzQm2NXuX
-          zSnUb2Bxr5Suy8iLn4XtrbNx7h6jV0D1mmzZVIngNfYBD73tJci2CmOHNT6CI/iYhs5a+6390x7H
-          +t7HLcLrdXYv0BhqPd/x/L0/jgXwpGOTFb4TlQbdio8XQ4gkfA3Pxe9Bf51v5y1DPH0kzg30O94Y
-          obDMOcR+KwML/d73PooxoqcLFoHVrmEu106pfGiamji3o+opXJZWtvTgdduRgUQgs92VQa1m5ZZc
-          uVXTkezu2DVq6DK6EIxtMLZNy5cYgFhCiItNX7mBHUrU/tPYCHDVi2ZmVSCCR9pTUBwZt2wi6i1C
-          gRKgsgtD/pwl6a9AQ65s0RoG9ia9T6Tnsatuafnt64ANJhy9dbEjb5yyEWAjtl/xazOGYUWtEfOR
-          YLhSZ8khuyKTAsqA6BXVvMjH05BgDpm5bRFm/m1pga0lk+aWx33s/awULrFPpIUxdOyDGQ6mZoYO
-          aRfVrm9F1XfT2yrq8LFuIU4ufo8FKCkuKOo77ZbUdm0dmrtllZU2Z+tOoSo3mPl8fwVy940lJ62n
-          qa07dBeIjZpeExQKd2kxyqcRTjMKTmPZxIzBoJKsAu084OofNUxYAP2muk2MLTbsnLMfkaqT6/kW
-          pGf9Z0Qyi5OQ+tpOjaJu1Vr+NUvOmq74lvZVQpceX2A80Uvyc8cHOaTLQeMiOparuJF1FdsUpGx9
-          wT7InBKcXlm/NXt6IpQeMRmphh/JIU7Rv2bEYpww7A+/Hg8jZLlu22JAYcNHiv8titMyhj1nAvnH
-          v92mGceVhcHihDAzl8rolwc9sa4Z+A1W6HsGWeQwt62FLeYnn1Wi0nw4C4nCR6S94LgX/3fyM3Gw
-          h/Ot6JYiWz+Ra3VxZcZ2AAAAAQAFWC41MDkAAAMXMIIDEzCCAfugAwIBAgIII7Rq27z0ID4wDQYJ
-          KoZIhvcNAQEMBQAwNzELMAkGA1UEBhMCVVMxEDAOBgNVBAoTB0FuZHJvaWQxFjAUBgNVBAMTDUFu
-          ZHJvaWQgRGVidWcwIBcNMjYxMTI3MjE0NzQ5WhgPMjA1NDA0MTQyMTQ3NDlaMDcxCzAJBgNVBAYT
-          AlVTMRAwDgYDVQQKEwdBbmRyb2lkMRYwFAYDVQQDEw1BbmRyb2lkIERlYnVnMIIBIjANBgkqhkiG
-          9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxcJefLGCAZ3brGLWznRdPrJcP1B9k+h4H8cOB9VBMRRVoDIG
-          Jeh6TVabUxpacK3viFhO30JUmzWpyMnyYRe7uteiE25+56X7/0mzenxWskCFTldtUcs2e3FyOpn1
-          srkGBGpaLCvCz//t+Ttx7sB+jDgObWhYk1vgWOXr1re/b8UsH3tqkdRCbocxoqE2H5Ad7NeVpV58
-          yomzyqF13jal9P+bVFbJgcJt7UDIorINr7JqYjeHU03mYyqwh6wIzwogsS6hVVLCtZhT/R0Ld0Tn
-          NmVUJKhemTtkGreONSdaMvbrnLuizcnEWtYM03uV1C0+gHZtUDN6YgRjDT+8BolHvQIDAQABoyEw
-          HzAdBgNVHQ4EFgQUXGNiEhCdOcfUtkhAToNEefNHHnMwDQYJKoZIhvcNAQEMBQADggEBADG+hXA5
-          T9O586Cac0gc9GcoI8JfqlDvokzIoaRwZZebH4SJnIjFQSP2od+LpyoTa5KFs2X1/c345Ex6cX1i
-          H1KonM+TbTJAaGm4TBcR+hB83mn+yckSxy8OR54i8J/dz5CCHYfBQQNDtu8GkiNVkSTsciMBq/RJ
-          JwU5AUhKbhHSSSuR2b808DrYtdl1WOImweX6P7GY4fA8tgp+isvLxjgM79Lh4s9+lU1VDyWIxLa6
-          GfI+egSnVmAy51mUJww+SSvuTCIqSSKOFfZzQhVKbJau2sMpoSNKvjIi5hw7jcua1jO6Im+UZnin
-          KRri12xgwvIBkY8MO9agXJUvckDMytqbPUrfOcxwxkxZpiXoalntdGk9PQ==
-          EOF
+          MAGNETSCAN_EOF
 
       - name: APK bauen
+        shell: bash
+        working-directory: MagnetScan
         run: gradle assembleDebug --no-daemon --stacktrace
 
-      - name: APK umbenennen
-        run: cp app/build/outputs/apk/debug/app-debug.apk Marktkasse.apk
-
-      - name: APK hochladen
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: Marktkasse-APK
-          path: Marktkasse.apk
+          name: MagnetScan-APK
+          path: MagnetScan/app/build/outputs/apk/debug/*.apk

@@ -1,2284 +1,763 @@
-# MagnetScan – komplette App in einer Datei.
-# Ablage im GitHub-Repository unter: .github/workflows/build.yml
-# Die fertige APK gibt es danach unter "Actions" -> letzter Lauf -> "Artifacts".
-name: MagnetScan APK bauen
+# =====================================================================
+#  GlasBild – eigenes Bild-KI-Modell, von 0 trainiert, ohne API-Key
+#  Ablage im Repo: .github/workflows/build.yml
+#  Job 1: trainiert das Modell auf 50.000 echten Fotos (CIFAR-10)
+#  Job 2: baut die Liquid-Glass-Chat-App (Android-APK + Web-Version)
+# =====================================================================
+name: GlasBild bauen
 
 on:
   push:
+    branches: [main, master]
   workflow_dispatch:
+    inputs:
+      epochen:
+        description: "Trainings-Epochen (mehr = bessere Bilder, länger)"
+        default: "25"
+      minuten:
+        description: "Maximale Trainingszeit in Minuten (Runner-Limit: 360)"
+        default: "200"
+      breite:
+        description: "Modellbreite → Parameter: 64≈1,3 Mio | 128≈5 Mio | 256≈20 Mio | 512≈80 Mio | 1024≈320 Mio | 2048≈1,3 Mrd (ab 512 auf GitHub-Runnern nicht mehr praktikabel)"
+        type: choice
+        options: ["64", "128", "256", "512", "1024", "2048"]
+        default: "64"
+
+permissions:
+  contents: read
 
 jobs:
-  build:
+  train:
+    name: Modell von 0 trainieren
     runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      EPOCHS: ${{ inputs.epochen || '25' }}
+      TRAIN_MINUTES: ${{ inputs.minuten || '200' }}
+      WIDTH: ${{ inputs.breite || '64' }}
+      OUT: modell
     steps:
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-python@v5
         with:
-          distribution: temurin
-          java-version: '17'
+          python-version: "3.11"
 
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.11.1'
-
-      - name: Projektdateien erzeugen
-        shell: bash
+      - name: PyTorch (CPU) installieren
         run: |
-          set -e
-          mkdir -p MagnetScan && cd MagnetScan
-          cat > settings.gradle.kts <<'MAGNETSCAN_EOF'
-          pluginManagement {
-              repositories {
-                  google()
-                  mavenCentral()
-                  gradlePluginPortal()
-              }
-          }
-          dependencyResolutionManagement {
-              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-              repositories {
-                  google()
-                  mavenCentral()
-              }
-          }
-          rootProject.name = "MagnetScan"
-          include(":app")
-          MAGNETSCAN_EOF
-
-          cat > build.gradle.kts <<'MAGNETSCAN_EOF'
-          plugins {
-              id("com.android.application") version "8.7.3" apply false
-              id("org.jetbrains.kotlin.android") version "2.0.21" apply false
-              id("org.jetbrains.kotlin.plugin.compose") version "2.0.21" apply false
-          }
-          MAGNETSCAN_EOF
-
-          cat > gradle.properties <<'MAGNETSCAN_EOF'
-          org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
-          android.useAndroidX=true
-          android.nonTransitiveRClass=true
-          kotlin.code.style=official
-          MAGNETSCAN_EOF
-
-          mkdir -p app
-          cat > app/build.gradle.kts <<'MAGNETSCAN_EOF'
-          plugins {
-              id("com.android.application")
-              id("org.jetbrains.kotlin.android")
-              id("org.jetbrains.kotlin.plugin.compose")
-          }
-
-          android {
-              namespace = "de.magnetscan"
-              compileSdk = 35
-
-              defaultConfig {
-                  applicationId = "de.magnetscan"
-                  minSdk = 26
-                  targetSdk = 35
-                  versionCode = 1
-                  versionName = "1.0"
-              }
-
-              buildTypes {
-                  release {
-                      isMinifyEnabled = false
-                  }
-              }
-              compileOptions {
-                  sourceCompatibility = JavaVersion.VERSION_17
-                  targetCompatibility = JavaVersion.VERSION_17
-              }
-              kotlinOptions {
-                  jvmTarget = "17"
-              }
-              buildFeatures {
-                  compose = true
-              }
-          }
-
-          dependencies {
-              val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
-              implementation(composeBom)
-              implementation("androidx.core:core-ktx:1.15.0")
-              implementation("androidx.activity:activity-compose:1.9.3")
-              implementation("androidx.compose.ui:ui")
-              implementation("androidx.compose.foundation:foundation")
-              implementation("androidx.compose.material3:material3")
-          }
-          MAGNETSCAN_EOF
-
-          mkdir -p app/src/main
-          cat > app/src/main/AndroidManifest.xml <<'MAGNETSCAN_EOF'
-          <?xml version="1.0" encoding="utf-8"?>
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-
-              <!-- Erlaubt Messraten über 200 Hz (Android 12+). Keine Abfrage beim Nutzer nötig. -->
-              <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
-              <uses-permission android:name="android.permission.VIBRATE" />
-
-              <uses-feature android:name="android.hardware.sensor.compass" android:required="true" />
-
-              <application
-                  android:allowBackup="true"
-                  android:icon="@mipmap/ic_launcher"
-                  android:roundIcon="@mipmap/ic_launcher"
-                  android:label="@string/app_name"
-                  android:theme="@style/Theme.MagnetScan">
-
-                  <activity
-                      android:name=".MainActivity"
-                      android:exported="true"
-                      android:screenOrientation="portrait"
-                      android:windowSoftInputMode="adjustResize">
-                      <intent-filter>
-                          <action android:name="android.intent.action.MAIN" />
-                          <category android:name="android.intent.category.LAUNCHER" />
-                      </intent-filter>
-                  </activity>
-
-                  <provider
-                      android:name="androidx.core.content.FileProvider"
-                      android:authorities="${applicationId}.files"
-                      android:exported="false"
-                      android:grantUriPermissions="true">
-                      <meta-data
-                          android:name="android.support.FILE_PROVIDER_PATHS"
-                          android:resource="@xml/file_paths" />
-                  </provider>
-              </application>
-          </manifest>
-          MAGNETSCAN_EOF
-
-          mkdir -p app/src/main/java/de/magnetscan
-          cat > app/src/main/java/de/magnetscan/MainActivity.kt <<'MAGNETSCAN_EOF'
-          package de.magnetscan
-
-          import android.os.Bundle
-          import android.view.WindowManager
-          import androidx.activity.ComponentActivity
-          import androidx.activity.SystemBarStyle
-          import androidx.activity.compose.setContent
-          import androidx.activity.enableEdgeToEdge
-          import de.magnetscan.audio.ToneFeedback
-          import de.magnetscan.sensor.MagnetEngine
-          import de.magnetscan.ui.MagnetApp
-
-          class MainActivity : ComponentActivity() {
-
-              private lateinit var engine: MagnetEngine
-              private val tone = ToneFeedback()
-
-              override fun onCreate(savedInstanceState: Bundle?) {
-                  enableEdgeToEdge(
-                      statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-                      navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-                  )
-                  super.onCreate(savedInstanceState)
-                  window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                  engine = MagnetEngine(applicationContext)
-                  setContent { MagnetApp(engine, tone) }
-              }
-
-              override fun onResume() {
-                  super.onResume()
-                  engine.start()
-                  tone.resume()
-              }
-
-              override fun onPause() {
-                  tone.pause()
-                  engine.stop()
-                  super.onPause()
-              }
-          }
-          MAGNETSCAN_EOF
-
-          mkdir -p app/src/main/java/de/magnetscan/audio
-          cat > app/src/main/java/de/magnetscan/audio/ToneFeedback.kt <<'MAGNETSCAN_EOF'
-          package de.magnetscan.audio
-
-          import android.media.AudioAttributes
-          import android.media.AudioFormat
-          import android.media.AudioTrack
-          import kotlin.math.PI
-          import kotlin.math.max
-          import kotlin.math.sin
-
-          /**
-           * Detektor-Ton: Tonhöhe und Pulsrate steigen mit der Signalstärke.
-           * Wird nur aus dem Haupt-Thread gesteuert.
-           */
-          class ToneFeedback {
-
-              /** 0..1, wird ständig aus der Oberfläche gesetzt. */
-              @Volatile
-              var level: Float = 0f
-
-              var enabled: Boolean = false
-                  set(value) {
-                      field = value
-                      if (value && !paused) startThread() else stopThread()
-                  }
-
-              private var paused = false
-
-              @Volatile
-              private var running = false
-              private var thread: Thread? = null
-
-              fun pause() {
-                  paused = true
-                  stopThread()
-              }
-
-              fun resume() {
-                  paused = false
-                  if (enabled) startThread()
-              }
-
-              private fun startThread() {
-                  if (thread != null) return
-                  running = true
-                  thread = Thread({ loop() }, "detector-tone").apply {
-                      priority = Thread.MAX_PRIORITY
-                      start()
-                  }
-              }
-
-              private fun stopThread() {
-                  running = false
-                  thread?.join(300)
-                  thread = null
-              }
-
-              private fun loop() {
-                  val sr = 44100
-                  val minBuf = AudioTrack.getMinBufferSize(sr, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
-                  val track = try {
-                      AudioTrack.Builder()
-                          .setAudioAttributes(
-                              AudioAttributes.Builder()
-                                  .setUsage(AudioAttributes.USAGE_MEDIA)
-                                  .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                                  .build(),
-                          )
-                          .setAudioFormat(
-                              AudioFormat.Builder()
-                                  .setSampleRate(sr)
-                                  .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                                  .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                                  .build(),
-                          )
-                          .setBufferSizeInBytes(max(minBuf, 4096))
-                          .setTransferMode(AudioTrack.MODE_STREAM)
-                          .build()
-                  } catch (e: Exception) {
-                      return
-                  }
-
-                  val buf = ShortArray(512)
-                  var phase = 0.0
-                  var pulse = 0.0
-                  var amp = 0.0
-                  var freq = 200.0
-                  try {
-                      track.play()
-                      while (running) {
-                          val l = level.coerceIn(0f, 1f).toDouble()
-                          val targetAmp = if (l < 0.03) 0.0 else 0.15 + 0.55 * l
-                          val targetFreq = 220.0 + 1500.0 * l
-                          val pulseRate = 2.0 + 16.0 * l
-                          for (i in buf.indices) {
-                              amp += (targetAmp - amp) * 0.002
-                              freq += (targetFreq - freq) * 0.002
-                              phase += 2.0 * PI * freq / sr
-                              if (phase > 2.0 * PI) phase -= 2.0 * PI
-                              pulse += 2.0 * PI * pulseRate / sr
-                              if (pulse > 2.0 * PI) pulse -= 2.0 * PI
-                              val gate = 0.55 + 0.45 * sin(pulse)
-                              buf[i] = (sin(phase) * amp * gate * 26000.0).toInt().toShort()
-                          }
-                          track.write(buf, 0, buf.size)
-                      }
-                  } catch (_: Exception) {
-                  } finally {
-                      try {
-                          track.stop()
-                      } catch (_: Exception) {
-                      }
-                      track.release()
-                  }
-              }
-          }
-          MAGNETSCAN_EOF
-
-          mkdir -p app/src/main/java/de/magnetscan/sensor
-          cat > app/src/main/java/de/magnetscan/sensor/Fft.kt <<'MAGNETSCAN_EOF'
-          package de.magnetscan.sensor
-
-          import kotlin.math.PI
-          import kotlin.math.cos
-          import kotlin.math.hypot
-          import kotlin.math.sin
-
-          /** Radix-2-FFT mit Hann-Fenster. Liefert Amplituden in derselben Einheit wie das Eingangssignal. */
-          class Fft(val size: Int) {
-              init {
-                  require(size >= 2 && (size and (size - 1)) == 0) { "Größe muss eine Zweierpotenz sein" }
-              }
-
-              private val window = DoubleArray(size) { i -> 0.5 - 0.5 * cos(2.0 * PI * i / (size - 1)) }
-              private val windowSum = window.sum()
-              private val re = DoubleArray(size)
-              private val im = DoubleArray(size)
-
-              fun amplitudeSpectrum(input: FloatArray): FloatArray {
-                  require(input.size == size)
-                  val mean = input.average()
-                  for (i in 0 until size) {
-                      re[i] = (input[i] - mean) * window[i]
-                      im[i] = 0.0
-                  }
-                  transform()
-                  return FloatArray(size / 2) { k -> (2.0 * hypot(re[k], im[k]) / windowSum).toFloat() }
-              }
-
-              private fun transform() {
-                  var j = 0
-                  for (i in 1 until size) {
-                      var bit = size shr 1
-                      while ((j and bit) != 0) {
-                          j = j xor bit
-                          bit = bit shr 1
-                      }
-                      j = j xor bit
-                      if (i < j) {
-                          val tr = re[i]; re[i] = re[j]; re[j] = tr
-                          val ti = im[i]; im[i] = im[j]; im[j] = ti
-                      }
-                  }
-                  var len = 2
-                  while (len <= size) {
-                      val half = len / 2
-                      val ang = -2.0 * PI / len
-                      val wr = cos(ang)
-                      val wi = sin(ang)
-                      var i = 0
-                      while (i < size) {
-                          var cr = 1.0
-                          var ci = 0.0
-                          for (k in 0 until half) {
-                              val a = i + k
-                              val b = a + half
-                              val vr = re[b] * cr - im[b] * ci
-                              val vi = re[b] * ci + im[b] * cr
-                              re[b] = re[a] - vr
-                              im[b] = im[a] - vi
-                              re[a] += vr
-                              im[a] += vi
-                              val ncr = cr * wr - ci * wi
-                              ci = cr * wi + ci * wr
-                              cr = ncr
-                          }
-                          i += len
-                      }
-                      len = len shl 1
-                  }
-              }
-          }
-          MAGNETSCAN_EOF
-
-          mkdir -p app/src/main/java/de/magnetscan/sensor
-          cat > app/src/main/java/de/magnetscan/sensor/MagCalibration.kt <<'MAGNETSCAN_EOF'
-          package de.magnetscan.sensor
-
-          import kotlin.math.abs
-          import kotlin.math.cbrt
-          import kotlin.math.max
-          import kotlin.math.min
-          import kotlin.math.sqrt
-
-          /**
-           * Eigene Magnetometer-Kalibrierung (Hard-Iron + Soft-Iron, achsenparallel).
-           * korrigiert = (roh - Mitte) * Skalierung
-           * Hard-Iron = Eigenfeld des Handys (Magnete, S Pen, Lautsprecher),
-           * Soft-Iron = Verzerrung durch Eisenteile im Handy.
-           */
-          class MagCalibration(
-              val cx: Float, val cy: Float, val cz: Float,
-              val sx: Float, val sy: Float, val sz: Float,
-              /** Stärke des Erdfelds während der Kalibrierung (µT). */
-              val radius: Float,
-              /** Restfehler: wie stark die Feldstärke nach der Korrektur beim Drehen noch schwankt (µT). */
-              val rms: Float,
-          ) {
-              companion object {
-                  /**
-                   * Passt ein achsenparalleles Ellipsoid an die Messpunkte an:
-                   * p0 x² + p1 y² + p2 z² + p3 x + p4 y + p5 z = 1 (kleinste Quadrate).
-                   * Gibt null zurück, wenn zu wenig gedreht wurde oder das Ergebnis unplausibel ist.
-                   */
-                  fun fit(xs: FloatArray, ys: FloatArray, zs: FloatArray, n: Int): MagCalibration? {
-                      if (n < 50) return null
-                      // Mittelwert abziehen -> numerisch stabiler
-                      var mx = 0.0; var my = 0.0; var mz = 0.0
-                      for (i in 0 until n) { mx += xs[i]; my += ys[i]; mz += zs[i] }
-                      mx /= n; my /= n; mz /= n
-
-                      val a = Array(6) { DoubleArray(6) }
-                      val b = DoubleArray(6)
-                      val row = DoubleArray(6)
-                      for (i in 0 until n) {
-                          val x = xs[i] - mx
-                          val y = ys[i] - my
-                          val z = zs[i] - mz
-                          row[0] = x * x; row[1] = y * y; row[2] = z * z
-                          row[3] = x; row[4] = y; row[5] = z
-                          for (r in 0 until 6) {
-                              b[r] += row[r]
-                              for (c in 0 until 6) a[r][c] += row[r] * row[c]
-                          }
-                      }
-                      val p = solve(a, b) ?: return null
-                      if (p[0] <= 0 || p[1] <= 0 || p[2] <= 0) return null
-
-                      val ox = -p[3] / (2 * p[0])
-                      val oy = -p[4] / (2 * p[1])
-                      val oz = -p[5] / (2 * p[2])
-                      val g = 1 + p[3] * p[3] / (4 * p[0]) + p[4] * p[4] / (4 * p[1]) + p[5] * p[5] / (4 * p[2])
-                      if (g <= 0) return null
-                      val ax = sqrt(g / p[0])
-                      val ay = sqrt(g / p[1])
-                      val az = sqrt(g / p[2])
-                      val r = cbrt(ax * ay * az)
-                      if (r < 10 || r > 150) return null // Erdfeld liegt überall zwischen ca. 22 und 67 µT
-                      val ratio = max(ax, max(ay, az)) / min(ax, min(ay, az))
-                      if (ratio > 1.6) return null
-
-                      val cal = MagCalibration(
-                          (ox + mx).toFloat(), (oy + my).toFloat(), (oz + mz).toFloat(),
-                          (r / ax).toFloat(), (r / ay).toFloat(), (r / az).toFloat(),
-                          r.toFloat(), 0f,
-                      )
-                      // Restfehler und Abdeckung prüfen
-                      var se = 0.0
-                      val lo = DoubleArray(3) { Double.MAX_VALUE }
-                      val hi = DoubleArray(3) { -Double.MAX_VALUE }
-                      for (i in 0 until n) {
-                          val x = (xs[i] - cal.cx) * cal.sx
-                          val y = (ys[i] - cal.cy) * cal.sy
-                          val z = (zs[i] - cal.cz) * cal.sz
-                          val e = sqrt((x * x + y * y + z * z).toDouble()) - r
-                          se += e * e
-                          lo[0] = min(lo[0], x.toDouble()); hi[0] = max(hi[0], x.toDouble())
-                          lo[1] = min(lo[1], y.toDouble()); hi[1] = max(hi[1], y.toDouble())
-                          lo[2] = min(lo[2], z.toDouble()); hi[2] = max(hi[2], z.toDouble())
-                      }
-                      for (k in 0..2) if (hi[k] - lo[k] < 1.2 * r) return null
-                      val rms = sqrt(se / n)
-                      if (rms > 0.15 * r) return null
-                      return MagCalibration(cal.cx, cal.cy, cal.cz, cal.sx, cal.sy, cal.sz, cal.radius, rms.toFloat())
-                  }
-
-                  /** Gauß-Elimination mit Pivotsuche. */
-                  private fun solve(a: Array<DoubleArray>, b: DoubleArray): DoubleArray? {
-                      val n = b.size
-                      val m = Array(n) { r -> DoubleArray(n + 1) { c -> if (c < n) a[r][c] else b[r] } }
-                      for (col in 0 until n) {
-                          var piv = col
-                          for (r in col + 1 until n) if (abs(m[r][col]) > abs(m[piv][col])) piv = r
-                          if (abs(m[piv][col]) < 1e-12) return null
-                          val tmp = m[col]; m[col] = m[piv]; m[piv] = tmp
-                          for (r in 0 until n) {
-                              if (r == col) continue
-                              val f = m[r][col] / m[col][col]
-                              if (f == 0.0) continue
-                              for (c in col..n) m[r][c] -= f * m[col][c]
-                          }
-                      }
-                      return DoubleArray(n) { r -> m[r][n] / m[r][r] }
-                  }
-              }
-          }
-          MAGNETSCAN_EOF
-
-          mkdir -p app/src/main/java/de/magnetscan/sensor
-          cat > app/src/main/java/de/magnetscan/sensor/MagnetEngine.kt <<'MAGNETSCAN_EOF'
-          package de.magnetscan.sensor
-
-          import android.content.Context
-          import android.hardware.Sensor
-          import android.hardware.SensorEvent
-          import android.hardware.SensorEventListener
-          import android.hardware.SensorManager
-          import android.os.Handler
-          import android.os.HandlerThread
-          import android.os.Looper
-          import android.os.Process
-          import kotlinx.coroutines.flow.MutableStateFlow
-          import kotlinx.coroutines.flow.StateFlow
-          import kotlinx.coroutines.flow.asStateFlow
-          import java.io.BufferedWriter
-          import java.io.File
-          import java.io.FileWriter
-          import java.io.IOException
-          import java.text.SimpleDateFormat
-          import java.util.Date
-          import java.util.Locale
-          import kotlin.math.abs
-          import kotlin.math.ceil
-          import kotlin.math.exp
-          import kotlin.math.max
-          import kotlin.math.sqrt
-
-          /** Wie das Erdmagnetfeld herausgerechnet wird. */
-          enum class DetectMode {
-              /** 3D: Feld wird mit dem Gyroskop in Weltkoordinaten gedreht, das Erdfeld-Vektor wird abgezogen. */
-              VECTOR,
-
-              /** Nur Feldstärke (Betrag) minus Erdfeld-Stärke. Unabhängig von der Haltung, aber weniger empfindlich. */
-              MAGNITUDE,
-          }
-
-          class SensorInfo(
-              val name: String,
-              val vendor: String,
-              val maxRangeUt: Float,
-              val resolutionUt: Float,
-              val minDelayUs: Int,
-              val powerMa: Float,
-              val fifoMax: Int,
-              val hasUncalibrated: Boolean,
-              val hasGameRotation: Boolean,
-          ) {
-              val maxRateHz: Float get() = if (minDelayUs > 0) 1_000_000f / minDelayUs else 0f
-          }
-
-          /** Ein Schnappschuss für die Oberfläche (ca. 30x pro Sekunde). */
-          class MagnetState(
-              val running: Boolean = false,
-              val x: Float = 0f,
-              val y: Float = 0f,
-              val z: Float = 0f,
-              val magnitude: Float = 0f,
-              /** Abweichung vom Erdfeld in µT (geglättet) – das eigentliche Detektor-Signal. */
-              val anomaly: Float = 0f,
-              /** Richtung der Abweichung in Handy-Koordinaten (µT). */
-              val dirX: Float = 0f,
-              val dirY: Float = 0f,
-              val dirZ: Float = 0f,
-              val peak: Float = 0f,
-              val sampleRate: Float = 0f,
-              val accuracy: Int = SensorManager.SENSOR_STATUS_ACCURACY_HIGH,
-              val baselineReady: Boolean = false,
-              val zeroing: Boolean = false,
-              val vectorActive: Boolean = false,
-              val earthField: Float = 0f,
-              val histX: FloatArray = FloatArray(0),
-              val histY: FloatArray = FloatArray(0),
-              val histZ: FloatArray = FloatArray(0),
-              val histM: FloatArray = FloatArray(0),
-              val histA: FloatArray = FloatArray(0),
-              val spectrum: FloatArray = FloatArray(0),
-              val spectrumDf: Float = 0f,
-              val humAmp: Float = 0f,
-              val humFreq: Float = 50f,
-              val domFreq: Float = 0f,
-              val domAmp: Float = 0f,
-              val recording: Boolean = false,
-              val recordedSamples: Int = 0,
-              val calibrating: Boolean = false,
-              val calProgress: Float = 0f,
-              val calCoverage: FloatArray = FloatArray(3),
-              val calMessage: String? = null,
-              val hasOwnCal: Boolean = false,
-              val calRms: Float = 0f,
-              val usingRaw: Boolean = false,
-          )
-
-          /** Einfacher Ringpuffer für Float-Werte. */
-          private class Ring(val size: Int) {
-              private val data = FloatArray(size)
-              private var pos = 0
-              var count = 0
-                  private set
-
-              fun add(v: Float) {
-                  data[pos] = v
-                  pos = (pos + 1) % size
-                  if (count < size) count++
-              }
-
-              fun clear() {
-                  pos = 0
-                  count = 0
-              }
-
-              /** Die letzten [n] Werte in zeitlicher Reihenfolge. */
-              fun last(n: Int): FloatArray {
-                  val m = minOf(n, count)
-                  val out = FloatArray(m)
-                  var idx = (pos - m + size) % size
-                  for (i in 0 until m) {
-                      out[i] = data[idx]
-                      idx = (idx + 1) % size
-                  }
-                  return out
-              }
-          }
-
-          class MagnetEngine(context: Context) : SensorEventListener {
-
-              private val sm = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
-              private val mag: Sensor? = sm.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
-              private val magRaw: Sensor? = sm.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD_UNCALIBRATED)
-              private val rot: Sensor? = sm.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
-              private val prefs = context.getSharedPreferences("magnetscan", Context.MODE_PRIVATE)
-              private val recDir = File(context.cacheDir, "recordings")
-              private val mainHandler = Handler(Looper.getMainLooper())
-
-              val info: SensorInfo? = mag?.let { s ->
-                  SensorInfo(
-                      name = s.name,
-                      vendor = s.vendor,
-                      maxRangeUt = s.maximumRange,
-                      resolutionUt = s.resolution,
-                      minDelayUs = s.minDelay,
-                      powerMa = s.power,
-                      fifoMax = s.fifoMaxEventCount,
-                      hasUncalibrated = sm.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD_UNCALIBRATED) != null,
-                      hasGameRotation = rot != null,
-                  )
-              }
-
-              @Volatile
-              var mode: DetectMode = DetectMode.VECTOR
-                  set(value) {
-                      field = value
-                      zero()
-                  }
-
-              @Volatile
-              var autoTrack: Boolean = false
-
-              /** Abtastperiode in µs. 5000 = 200 Hz, 0 = so schnell wie möglich. */
-              var samplingPeriodUs: Int = 5000
-                  private set
-
-              private val _state = MutableStateFlow(MagnetState())
-              val state: StateFlow<MagnetState> = _state.asStateFlow()
-
-              private var thread: HandlerThread? = null
-              private var handler: Handler? = null
-
-              // ---- Verarbeitungszustand (nur im Sensor-Thread benutzt) ----
-              private val rotM = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
-              private var rotAvailable = false
-              private val baseW = FloatArray(3)
-              private val baseB = FloatArray(3)
-              private var baseM = 0f
-              private var hasBase = false
-              private var zeroRemaining = 0
-              private val accW = DoubleArray(3)
-              private val accB = DoubleArray(3)
-              private var accM = 0.0
-              private var accN = 0
-
-              private val hx = Ring(HIST)
-              private val hy = Ring(HIST)
-              private val hz = Ring(HIST)
-              private val hm = Ring(HIST)
-              private val ha = Ring(HIST)
-
-              private var smooth = 0f
-              private var peak = 0f
-              private var dirX = 0f
-              private var dirY = 0f
-              private var dirZ = 0f
-              private var lastTs = 0L
-              private var lastPublishTs = 0L
-              private var rateWindowStart = 0L
-              private var rateCount = 0
-              private var rate = 0f
-              private var accuracy = SensorManager.SENSOR_STATUS_ACCURACY_HIGH
-
-              private var writer: BufferedWriter? = null
-              private var recFile: File? = null
-              private var recStartTs = 0L
-              private var recCount = 0
-
-              private val fft = Fft(FFT_SIZE)
-
-              // ---- Eigene Kalibrierung ----
-              @Volatile
-              private var cal: MagCalibration? = loadCal()
-              private var calibrating = false
-              private var calStartTs = 0L
-              private var calN = 0
-              private var calSkip = 0
-              private val calX = FloatArray(CAL_MAX)
-              private val calY = FloatArray(CAL_MAX)
-              private val calZ = FloatArray(CAL_MAX)
-              private val calLo = FloatArray(3)
-              private val calHi = FloatArray(3)
-              private var calRefSum = 0.0
-              private var calRefN = 0
-              private var calProgress = 0f
-              private val calCoverage = FloatArray(3)
-              private var calMessage: String? = null
-
-              val available: Boolean get() = mag != null
-
-              fun start() {
-                  // Rohdaten bevorzugen: Androids eigene Kalibrierung springt immer wieder,
-                  // unsere bleibt fest.
-                  val sensor = magRaw ?: mag ?: return
-                  if (thread != null) return
-                  val t = HandlerThread("magnet-sensor", Process.THREAD_PRIORITY_URGENT_DISPLAY)
-                  t.start()
-                  val h = Handler(t.looper)
-                  thread = t
-                  handler = h
-                  h.post { resetProcessing() }
-                  sm.registerListener(this, sensor, samplingPeriodUs, h)
-                  rot?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_FASTEST, h) }
-              }
-
-              fun stop() {
-                  val t = thread ?: return
-                  sm.unregisterListener(this)
-                  handler?.post {
-                      closeRecording()
-                      _state.value = MagnetState(running = false)
-                  }
-                  t.quitSafely()
-                  thread = null
-                  handler = null
-              }
-
-              fun setSamplingPeriod(us: Int) {
-                  if (us == samplingPeriodUs) return
-                  samplingPeriodUs = us
-                  if (thread != null) {
-                      stop()
-                      start()
-                  }
-              }
-
-              /** Aktuelles Feld als "Null" (Erdfeld + Umgebung) übernehmen. */
-              fun zero() {
-                  handler?.post { beginZero() }
-              }
-
-              /** Kalibrierung starten: Handy 10-30 s langsam in alle Richtungen drehen. */
-              fun startCalibration() {
-                  handler?.post {
-                      calibrating = true
-                      calStartTs = 0L
-                      calN = 0
-                      calSkip = 0
-                      calLo.fill(Float.MAX_VALUE)
-                      calHi.fill(-Float.MAX_VALUE)
-                      calRefSum = 0.0
-                      calRefN = 0
-                      calProgress = 0f
-                      calCoverage.fill(0f)
-                      calMessage = null
-                  }
-              }
-
-              fun cancelCalibration() {
-                  handler?.post { calibrating = false }
-              }
-
-              fun clearCalibration() {
-                  handler?.post {
-                      cal = null
-                      prefs.edit().putBoolean("cal_ok", false).apply()
-                      calMessage = "Eigene Kalibrierung gelöscht – Android-Kalibrierung aktiv."
-                      beginZero()
-                  }
-              }
-
-              fun dismissCalMessage() {
-                  handler?.post { calMessage = null }
-              }
-
-              private fun loadCal(): MagCalibration? {
-                  if (!prefs.getBoolean("cal_ok", false)) return null
-                  return MagCalibration(
-                      prefs.getFloat("cx", 0f), prefs.getFloat("cy", 0f), prefs.getFloat("cz", 0f),
-                      prefs.getFloat("sx", 1f), prefs.getFloat("sy", 1f), prefs.getFloat("sz", 1f),
-                      prefs.getFloat("r", 0f), prefs.getFloat("rms", 0f),
-                  )
-              }
-
-              private fun saveCal(c: MagCalibration) {
-                  prefs.edit()
-                      .putBoolean("cal_ok", true)
-                      .putFloat("cx", c.cx).putFloat("cy", c.cy).putFloat("cz", c.cz)
-                      .putFloat("sx", c.sx).putFloat("sy", c.sy).putFloat("sz", c.sz)
-                      .putFloat("r", c.radius).putFloat("rms", c.rms)
-                      .apply()
-              }
-
-              private fun collectCal(rx: Float, ry: Float, rz: Float, refMag: Float, ts: Long) {
-                  if (calStartTs == 0L) calStartTs = ts
-                  val elapsed = (ts - calStartTs) / 1e9f
-                  calRefSum += refMag
-                  calRefN++
-                  // nur jeden 2. Wert speichern
-                  calSkip = (calSkip + 1) % 2
-                  if (calSkip == 0 && calN < CAL_MAX) {
-                      calX[calN] = rx; calY[calN] = ry; calZ[calN] = rz
-                      calN++
-                      calLo[0] = minOf(calLo[0], rx); calHi[0] = maxOf(calHi[0], rx)
-                      calLo[1] = minOf(calLo[1], ry); calHi[1] = maxOf(calHi[1], ry)
-                      calLo[2] = minOf(calLo[2], rz); calHi[2] = maxOf(calHi[2], rz)
-                  }
-                  val ref = if (calRefN > 0) (calRefSum / calRefN).toFloat() else 50f
-                  var minCov = 1f
-                  for (k in 0..2) {
-                      calCoverage[k] = if (calN > 1) ((calHi[k] - calLo[k]) / (2f * ref)).coerceIn(0f, 1f) else 0f
-                      minCov = minOf(minCov, calCoverage[k])
-                  }
-                  calProgress = minOf(minCov / 0.9f, elapsed / CAL_MIN_S).coerceIn(0f, 1f)
-                  val done = (minCov >= 0.9f && elapsed >= CAL_MIN_S) || elapsed >= CAL_MAX_S || calN >= CAL_MAX
-                  if (!done) return
-
-                  calibrating = false
-                  val c = MagCalibration.fit(calX, calY, calZ, calN)
-                  if (c == null) {
-                      calMessage = "Kalibrierung fehlgeschlagen: Drehe das Handy in wirklich alle Richtungen " +
-                          "(auch auf den Kopf und hochkant) und halte Abstand zu Metall."
-                  } else {
-                      cal = c
-                      saveCal(c)
-                      calMessage = String.format(
-                          Locale.GERMANY,
-                          "Kalibriert! Erdfeld %.0f µT, Restfehler beim Drehen ± %.1f µT.",
-                          c.radius, c.rms,
-                      )
-                      beginZero()
-                  }
-              }
-
-              fun resetPeak() {
-                  handler?.post { peak = 0f }
-              }
-
-              fun startRecording() {
-                  handler?.post {
-                      if (writer != null) return@post
-                      try {
-                          recDir.mkdirs()
-                          val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-                          val f = File(recDir, "magnetscan_$stamp.csv")
-                          val w = BufferedWriter(FileWriter(f))
-                          w.write("zeit_s,x_uT,y_uT,z_uT,betrag_uT,abweichung_uT\n")
-                          writer = w
-                          recFile = f
-                          recStartTs = 0L
-                          recCount = 0
-                      } catch (e: IOException) {
-                          writer = null
-                      }
-                  }
-              }
-
-              /** Beendet die Aufnahme; [onDone] bekommt die CSV-Datei im Haupt-Thread. */
-              fun stopRecording(onDone: (File) -> Unit) {
-                  handler?.post {
-                      val f = closeRecording()
-                      if (f != null) mainHandler.post { onDone(f) }
-                  }
-              }
-
-              private fun closeRecording(): File? {
-                  val w = writer ?: return null
-                  try {
-                      w.flush()
-                      w.close()
-                  } catch (_: IOException) {
-                  }
-                  writer = null
-                  return recFile
-              }
-
-              private fun resetProcessing() {
-                  rotAvailable = false
-                  rotM.fill(0f); rotM[0] = 1f; rotM[4] = 1f; rotM[8] = 1f
-                  hasBase = false
-                  hx.clear(); hy.clear(); hz.clear(); hm.clear(); ha.clear()
-                  smooth = 0f
-                  peak = 0f
-                  lastTs = 0L
-                  lastPublishTs = 0L
-                  rateWindowStart = 0L
-                  rateCount = 0
-                  rate = 0f
-                  beginZero()
-              }
-
-              private fun beginZero() {
-                  zeroRemaining = ZERO_SAMPLES
-                  accW.fill(0.0); accB.fill(0.0); accM = 0.0; accN = 0
-              }
-
-              override fun onAccuracyChanged(sensor: Sensor, acc: Int) {
-                  if (sensor.type == Sensor.TYPE_MAGNETIC_FIELD || sensor.type == Sensor.TYPE_MAGNETIC_FIELD_UNCALIBRATED) {
-                      accuracy = acc
-                  }
-              }
-
-              override fun onSensorChanged(e: SensorEvent) {
-                  when (e.sensor.type) {
-                      Sensor.TYPE_GAME_ROTATION_VECTOR -> {
-                          val v = if (e.values.size > 4) e.values.copyOf(4) else e.values
-                          SensorManager.getRotationMatrixFromVector(rotM, v)
-                          if (!rotAvailable) {
-                              rotAvailable = true
-                              // Bisherige Null wurde ohne Lage-Info bestimmt -> neu nullen.
-                              if (mode == DetectMode.VECTOR) beginZero()
-                          }
-                      }
-
-                      Sensor.TYPE_MAGNETIC_FIELD, Sensor.TYPE_MAGNETIC_FIELD_UNCALIBRATED -> {
-                          val v = e.values
-                          val rx = v[0]
-                          val ry = v[1]
-                          val rz = v[2]
-                          // Androids Schätzung des Eigenfelds (nur bei Rohdaten vorhanden)
-                          val isRaw = e.sensor.type == Sensor.TYPE_MAGNETIC_FIELD_UNCALIBRATED && v.size >= 6
-                          val ax = if (isRaw) rx - v[3] else rx
-                          val ay = if (isRaw) ry - v[4] else ry
-                          val az = if (isRaw) rz - v[5] else rz
-                          if (calibrating) collectCal(rx, ry, rz, sqrt(ax * ax + ay * ay + az * az), e.timestamp)
-                          val c = cal
-                          if (c != null) {
-                              onMag((rx - c.cx) * c.sx, (ry - c.cy) * c.sy, (rz - c.cz) * c.sz, e.timestamp)
-                          } else {
-                              onMag(ax, ay, az, e.timestamp)
-                          }
-                      }
-                  }
-              }
-
-              private fun onMag(bx: Float, by: Float, bz: Float, ts: Long) {
-                  val dt = if (lastTs == 0L) 0f else ((ts - lastTs) / 1e9f).coerceIn(0f, 0.5f)
-                  lastTs = ts
-
-                  // Tatsächliche Messrate bestimmen
-                  if (rateWindowStart == 0L) {
-                      rateWindowStart = ts
-                      rateCount = 0
-                  } else {
-                      rateCount++
-                      val win = ts - rateWindowStart
-                      if (win >= 500_000_000L) {
-                          rate = rateCount * 1e9f / win
-                          rateWindowStart = ts
-                          rateCount = 0
-                      }
-                  }
-
-                  val m = sqrt(bx * bx + by * by + bz * bz)
-                  val r = rotM
-                  // Handy-Koordinaten -> Welt-Koordinaten (Osten, Norden, Oben)
-                  val wx = r[0] * bx + r[1] * by + r[2] * bz
-                  val wy = r[3] * bx + r[4] * by + r[5] * bz
-                  val wz = r[6] * bx + r[7] * by + r[8] * bz
-
-                  if (zeroRemaining > 0) {
-                      accW[0] += wx; accW[1] += wy; accW[2] += wz
-                      accB[0] += bx; accB[1] += by; accB[2] += bz
-                      accM += m
-                      accN++
-                      zeroRemaining--
-                      if (zeroRemaining == 0 && accN > 0) {
-                          for (i in 0..2) {
-                              baseW[i] = (accW[i] / accN).toFloat()
-                              baseB[i] = (accB[i] / accN).toFloat()
-                          }
-                          baseM = (accM / accN).toFloat()
-                          hasBase = true
-                          smooth = 0f
-                          peak = 0f
-                      }
-                  }
-
-                  if (autoTrack && hasBase && dt > 0f) {
-                      // Sehr langsame Nachführung (Zeitkonstante 8 s) gegen Drift
-                      val a = dt / 8f
-                      baseW[0] += a * (wx - baseW[0]); baseW[1] += a * (wy - baseW[1]); baseW[2] += a * (wz - baseW[2])
-                      baseB[0] += a * (bx - baseB[0]); baseB[1] += a * (by - baseB[1]); baseB[2] += a * (bz - baseB[2])
-                      baseM += a * (m - baseM)
-                  }
-
-                  val useVector = mode == DetectMode.VECTOR && rotAvailable
-                  var raw = 0f
-                  if (hasBase) {
-                      if (useVector) {
-                          val ax = wx - baseW[0]
-                          val ay = wy - baseW[1]
-                          val az = wz - baseW[2]
-                          raw = sqrt(ax * ax + ay * ay + az * az)
-                          // zurück in Handy-Koordinaten (transponierte Matrix)
-                          dirX = r[0] * ax + r[3] * ay + r[6] * az
-                          dirY = r[1] * ax + r[4] * ay + r[7] * az
-                          dirZ = r[2] * ax + r[5] * ay + r[8] * az
-                      } else {
-                          raw = abs(m - baseM)
-                          dirX = bx - baseB[0]
-                          dirY = by - baseB[1]
-                          dirZ = bz - baseB[2]
-                      }
-                  }
-
-                  val beta = if (dt <= 0f) 1f else 1f - exp(-dt / 0.06f)
-                  smooth += beta * (raw - smooth)
-                  if (smooth > peak) peak = smooth
-
-                  hx.add(bx); hy.add(by); hz.add(bz); hm.add(m); ha.add(smooth)
-
-                  writer?.let { w ->
-                      if (recStartTs == 0L) recStartTs = ts
-                      try {
-                          w.write(
-                              String.format(
-                                  Locale.US, "%.4f,%.3f,%.3f,%.3f,%.3f,%.3f\n",
-                                  (ts - recStartTs) / 1e9, bx, by, bz, m, smooth,
-                              ),
-                          )
-                          recCount++
-                      } catch (_: IOException) {
-                      }
-                  }
-
-                  if (ts - lastPublishTs >= 33_000_000L) {
-                      lastPublishTs = ts
-                      publish(bx, by, bz, m, useVector)
-                  }
-              }
-
-              private fun publish(bx: Float, by: Float, bz: Float, m: Float, useVector: Boolean) {
-                  var spectrum = FloatArray(0)
-                  var df = 0f
-                  var hum = 0f
-                  var humF = 50f
-                  var dom = 0f
-                  var domAmp = 0f
-                  val fs = rate
-                  if (hm.count >= FFT_SIZE && fs > 10f) {
-                      spectrum = fft.amplitudeSpectrum(hm.last(FFT_SIZE))
-                      df = fs / FFT_SIZE
-                      val h50 = bandMax(spectrum, df, fs, 50f)
-                      val h60 = bandMax(spectrum, df, fs, 60f)
-                      if (h60 > h50) {
-                          hum = h60; humF = 60f
-                      } else {
-                          hum = h50; humF = 50f
-                      }
-                      val kStart = max(2, ceil(1.0f / df).toInt())
-                      for (k in kStart until spectrum.size) {
-                          if (spectrum[k] > domAmp) {
-                              domAmp = spectrum[k]
-                              dom = k * df
-                          }
-                      }
-                  }
-
-                  _state.value = MagnetState(
-                      running = true,
-                      x = bx, y = by, z = bz, magnitude = m,
-                      anomaly = smooth,
-                      dirX = dirX, dirY = dirY, dirZ = dirZ,
-                      peak = peak,
-                      sampleRate = rate,
-                      accuracy = accuracy,
-                      baselineReady = hasBase,
-                      zeroing = zeroRemaining > 0,
-                      vectorActive = useVector,
-                      earthField = baseM,
-                      histX = hx.last(PLOT_SAMPLES),
-                      histY = hy.last(PLOT_SAMPLES),
-                      histZ = hz.last(PLOT_SAMPLES),
-                      histM = hm.last(PLOT_SAMPLES),
-                      histA = ha.last(PLOT_SAMPLES),
-                      spectrum = spectrum,
-                      spectrumDf = df,
-                      humAmp = hum,
-                      humFreq = humF,
-                      domFreq = dom,
-                      domAmp = domAmp,
-                      recording = writer != null,
-                      recordedSamples = recCount,
-                      calibrating = calibrating,
-                      calProgress = calProgress,
-                      calCoverage = calCoverage.copyOf(),
-                      calMessage = calMessage,
-                      hasOwnCal = cal != null,
-                      calRms = cal?.rms ?: 0f,
-                      usingRaw = magRaw != null,
-                  )
-              }
-
-              private fun bandMax(spec: FloatArray, df: Float, fs: Float, f: Float): Float {
-                  if (f + 2f > fs / 2f) return 0f
-                  val k0 = ((f - 2f) / df).toInt().coerceAtLeast(1)
-                  val k1 = ceil((f + 2f) / df).toInt().coerceAtMost(spec.size - 1)
-                  var mx = 0f
-                  for (k in k0..k1) mx = max(mx, spec[k])
-                  return mx
-              }
-
-              companion object {
-                  private const val HIST = 1024
-                  private const val PLOT_SAMPLES = 800
-                  private const val FFT_SIZE = 256
-                  private const val ZERO_SAMPLES = 40
-                  private const val CAL_MAX = 6000
-                  private const val CAL_MIN_S = 8f
-                  private const val CAL_MAX_S = 40f
-              }
-          }
-          MAGNETSCAN_EOF
-
-          mkdir -p app/src/main/java/de/magnetscan/ui
-          cat > app/src/main/java/de/magnetscan/ui/Charts.kt <<'MAGNETSCAN_EOF'
-          package de.magnetscan.ui
-
-          import androidx.compose.animation.core.Spring
-          import androidx.compose.animation.core.animateFloatAsState
-          import androidx.compose.animation.core.spring
-          import androidx.compose.foundation.Canvas
-          import androidx.compose.foundation.layout.Box
-          import androidx.compose.foundation.layout.Column
-          import androidx.compose.foundation.layout.fillMaxSize
-          import androidx.compose.material3.Text
-          import androidx.compose.runtime.Composable
-          import androidx.compose.runtime.getValue
-          import androidx.compose.ui.Alignment
-          import androidx.compose.ui.Modifier
-          import androidx.compose.ui.geometry.Offset
-          import androidx.compose.ui.geometry.Size
-          import androidx.compose.ui.graphics.Brush
-          import androidx.compose.ui.graphics.Color
-          import androidx.compose.ui.graphics.Path
-          import androidx.compose.ui.graphics.PathEffect
-          import androidx.compose.ui.graphics.StrokeCap
-          import androidx.compose.ui.graphics.StrokeJoin
-          import androidx.compose.ui.graphics.drawscope.Stroke
-          import androidx.compose.ui.graphics.drawscope.rotate
-          import androidx.compose.ui.text.font.FontWeight
-          import androidx.compose.ui.unit.dp
-          import androidx.compose.ui.unit.sp
-          import java.util.Locale
-          import kotlin.math.cos
-          import kotlin.math.max
-          import kotlin.math.min
-          import kotlin.math.sin
-          import kotlin.math.sqrt
-
-          fun fmt(v: Float): String =
-              if (v < 10f) String.format(Locale.GERMANY, "%.1f", v) else String.format(Locale.GERMANY, "%.0f", v)
-
-          /** Runde Anzeige (270°) mit Farbverlauf und Leuchten. */
-          @Composable
-          fun Gauge(value: Float, range: Float, label: String, labelColor: Color, modifier: Modifier = Modifier) {
-              val frac = (value / range).coerceIn(0f, 1f)
-              val anim by animateFloatAsState(
-                  targetValue = frac,
-                  animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                  label = "gauge",
-              )
-              Box(modifier, contentAlignment = Alignment.Center) {
-                  Canvas(Modifier.fillMaxSize()) {
-                      val stroke = size.minDimension * 0.07f
-                      val inset = stroke * 1.3f
-                      val d = size.minDimension - 2 * inset
-                      val arcSize = Size(d, d)
-                      val topLeft = Offset((size.width - d) / 2f, (size.height - d) / 2f)
-
-                      drawArc(
-                          color = Color.White.copy(alpha = 0.09f),
-                          startAngle = 135f,
-                          sweepAngle = 270f,
-                          useCenter = false,
-                          topLeft = topLeft,
-                          size = arcSize,
-                          style = Stroke(stroke, cap = StrokeCap.Round),
-                      )
-                      val brush = Brush.sweepGradient(
-                          0f to Cyan, 0.25f to Violet, 0.5f to Magenta, 0.75f to Amber, 0.9f to Amber, 1f to Cyan,
-                          center = center,
-                      )
-                      if (anim > 0.002f) {
-                          rotate(135f) {
-                              drawArc(
-                                  brush = brush,
-                                  startAngle = 0f,
-                                  sweepAngle = 270f * anim,
-                                  useCenter = false,
-                                  topLeft = topLeft,
-                                  size = arcSize,
-                                  alpha = 0.22f,
-                                  style = Stroke(stroke * 2.4f, cap = StrokeCap.Round),
-                              )
-                              drawArc(
-                                  brush = brush,
-                                  startAngle = 0f,
-                                  sweepAngle = 270f * anim,
-                                  useCenter = false,
-                                  topLeft = topLeft,
-                                  size = arcSize,
-                                  style = Stroke(stroke, cap = StrokeCap.Round),
-                              )
-                          }
-                      }
-                      // Skalenstriche
-                      val rOuter = d / 2f - stroke * 1.4f
-                      for (i in 0..27) {
-                          val ang = Math.toRadians(135.0 + i * 10.0)
-                          val c = cos(ang).toFloat()
-                          val s = sin(ang).toFloat()
-                          val len = if (i % 3 == 0) stroke * 0.9f else stroke * 0.45f
-                          val lit = i / 27f <= anim
-                          drawLine(
-                              color = Color.White.copy(alpha = if (lit) 0.8f else 0.18f),
-                              start = center + Offset(c * rOuter, s * rOuter),
-                              end = center + Offset(c * (rOuter - len), s * (rOuter - len)),
-                              strokeWidth = 2.dp.toPx(),
-                              cap = StrokeCap.Round,
-                          )
-                      }
-                  }
-                  Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                      Text(fmt(value), color = Color.White, fontSize = 64.sp, fontWeight = FontWeight.Light)
-                      Text("µT Abweichung", color = TextDim, fontSize = 13.sp)
-                      Text(label, color = labelColor, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                  }
-              }
-          }
-
-          /** Linien-Diagramm mit automatischer Skalierung. */
-          @Composable
-          fun LinePlot(
-              series: List<Pair<FloatArray, Color>>,
-              modifier: Modifier = Modifier,
-              fixedMin: Float? = null,
-              fixedMax: Float? = null,
-              fill: Boolean = false,
-          ) {
-              Canvas(modifier) {
-                  val w = size.width
-                  val h = size.height
-                  for (i in 1..3) {
-                      val y = h * i / 4f
-                      drawLine(Color.White.copy(alpha = 0.06f), Offset(0f, y), Offset(w, y), strokeWidth = 1.dp.toPx())
-                  }
-                  var lo = Float.MAX_VALUE
-                  var hi = -Float.MAX_VALUE
-                  for ((arr, _) in series) for (v in arr) {
-                      lo = min(lo, v); hi = max(hi, v)
-                  }
-                  if (lo == Float.MAX_VALUE) return@Canvas
-                  if (fixedMin != null) lo = fixedMin
-                  if (fixedMax != null) hi = max(fixedMax, hi)
-                  if (hi - lo < 0.5f) {
-                      val mid = (hi + lo) / 2f
-                      lo = mid - 0.25f; hi = mid + 0.25f
-                  }
-                  val pad = (hi - lo) * 0.08f
-                  lo -= if (fixedMin != null) 0f else pad
-                  hi += pad
-                  for ((arr, color) in series) {
-                      if (arr.size < 2) continue
-                      val path = Path()
-                      val stepX = w / (arr.size - 1)
-                      for (i in arr.indices) {
-                          val x = i * stepX
-                          val y = h - (arr[i] - lo) / (hi - lo) * h
-                          if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                      }
-                      if (fill) {
-                          val area = Path()
-                          area.addPath(path)
-                          area.lineTo(w, h)
-                          area.lineTo(0f, h)
-                          area.close()
-                          drawPath(area, Brush.verticalGradient(listOf(color.copy(alpha = 0.35f), Color.Transparent)))
-                      }
-                      drawPath(
-                          path,
-                          color,
-                          style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
-                      )
-                  }
-              }
-          }
-
-          /** Balken-Spektrum 0 .. fs/2, markiert Netzfrequenz. */
-          @Composable
-          fun SpectrumPlot(spectrum: FloatArray, df: Float, markFreq: Float, modifier: Modifier = Modifier) {
-              Canvas(modifier) {
-                  if (spectrum.size < 4 || df <= 0f) return@Canvas
-                  val w = size.width
-                  val h = size.height
-                  var mx = 0.05f
-                  for (k in 2 until spectrum.size) mx = max(mx, spectrum[k])
-                  val n = spectrum.size
-                  val bw = w / n
-                  for (k in 1 until n) {
-                      val v = sqrt((spectrum[k] / mx).coerceIn(0f, 1f))
-                      val bh = v * h
-                      val c = androidx.compose.ui.graphics.lerp(Cyan, Magenta, k / n.toFloat())
-                      drawRect(
-                          brush = Brush.verticalGradient(listOf(c, c.copy(alpha = 0.15f)), startY = h - bh, endY = h),
-                          topLeft = Offset(k * bw, h - bh),
-                          size = Size(max(1f, bw * 0.75f), bh),
-                      )
-                  }
-                  val fx = markFreq / df * bw
-                  if (fx in 0f..w) {
-                      drawLine(
-                          color = Amber.copy(alpha = 0.8f),
-                          start = Offset(fx, 0f),
-                          end = Offset(fx, h),
-                          strokeWidth = 1.5.dp.toPx(),
-                          pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f)),
-                      )
-                  }
-              }
-          }
-          MAGNETSCAN_EOF
-
-          mkdir -p app/src/main/java/de/magnetscan/ui
-          cat > app/src/main/java/de/magnetscan/ui/Glass.kt <<'MAGNETSCAN_EOF'
-          package de.magnetscan.ui
-
-          import androidx.compose.animation.animateColorAsState
-          import androidx.compose.animation.core.LinearEasing
-          import androidx.compose.animation.core.animateFloat
-          import androidx.compose.animation.core.infiniteRepeatable
-          import androidx.compose.animation.core.rememberInfiniteTransition
-          import androidx.compose.animation.core.tween
-          import androidx.compose.foundation.Canvas
-          import androidx.compose.foundation.background
-          import androidx.compose.foundation.border
-          import androidx.compose.foundation.clickable
-          import androidx.compose.foundation.layout.Box
-          import androidx.compose.foundation.layout.BoxScope
-          import androidx.compose.foundation.layout.fillMaxSize
-          import androidx.compose.foundation.layout.padding
-          import androidx.compose.foundation.shape.RoundedCornerShape
-          import androidx.compose.material3.Text
-          import androidx.compose.runtime.Composable
-          import androidx.compose.runtime.getValue
-          import androidx.compose.ui.Alignment
-          import androidx.compose.ui.Modifier
-          import androidx.compose.ui.draw.clip
-          import androidx.compose.ui.draw.drawWithContent
-          import androidx.compose.ui.geometry.Offset
-          import androidx.compose.ui.graphics.Brush
-          import androidx.compose.ui.graphics.Color
-          import androidx.compose.ui.graphics.drawscope.DrawScope
-          import androidx.compose.ui.graphics.lerp
-          import androidx.compose.ui.text.font.FontWeight
-          import androidx.compose.ui.unit.Dp
-          import androidx.compose.ui.unit.dp
-          import androidx.compose.ui.unit.sp
-          import kotlin.math.PI
-          import kotlin.math.cos
-          import kotlin.math.sin
-
-          val Cyan = Color(0xFF4DE8FF)
-          val Violet = Color(0xFF8B5CFF)
-          val Magenta = Color(0xFFFF4DB8)
-          val Amber = Color(0xFFFFB547)
-          val Mint = Color(0xFF52FFA8)
-          val TextDim = Color.White.copy(alpha = 0.62f)
-
-          /** Dunkler Hintergrund mit langsam schwebenden Farb-"Tropfen". Wird rot/magenta, wenn Metall erkannt wird. */
-          @Composable
-          fun LiquidBackground(level: Float, modifier: Modifier = Modifier) {
-              val t = rememberInfiniteTransition(label = "bg")
-              val p by t.animateFloat(
-                  initialValue = 0f,
-                  targetValue = 1f,
-                  animationSpec = infiniteRepeatable(tween(18000, easing = LinearEasing)),
-                  label = "phase",
-              )
-              Canvas(modifier.fillMaxSize()) {
-                  drawRect(
-                      Brush.verticalGradient(listOf(Color(0xFF070B1A), Color(0xFF0C1033), Color(0xFF04050D))),
-                  )
-                  val a = p * 2f * PI.toFloat()
-                  val w = size.width
-                  val h = size.height
-                  blob(Offset(w * (0.25f + 0.15f * cos(a)), h * (0.18f + 0.06f * sin(2 * a))), w * 0.75f, Cyan.copy(alpha = 0.28f))
-                  blob(Offset(w * (0.85f + 0.10f * sin(a)), h * (0.45f + 0.08f * cos(a))), w * 0.7f, Violet.copy(alpha = 0.34f))
-                  blob(Offset(w * (0.20f + 0.12f * sin(a + 1f)), h * (0.82f + 0.05f * cos(2 * a))), w * 0.8f, Color(0xFF2B5BFF).copy(alpha = 0.26f))
-                  val hot = level.coerceIn(0f, 1f)
-                  blob(
-                      Offset(w * 0.5f, h * 0.36f),
-                      w * (0.35f + 0.55f * hot),
-                      lerp(Violet, Magenta, hot).copy(alpha = 0.10f + 0.45f * hot),
-                  )
-              }
-          }
-
-          private fun DrawScope.blob(c: Offset, r: Float, color: Color) {
-              drawCircle(
-                  brush = Brush.radialGradient(listOf(color, Color.Transparent), center = c, radius = r),
-                  radius = r,
-                  center = c,
-              )
-          }
-
-          /** Glas-Fläche: halbtransparent, heller Lichtrand, Glanz oben. */
-          fun Modifier.glass(corner: Dp = 28.dp, tint: Color = Color.White, strength: Float = 1f): Modifier {
-              val shape = RoundedCornerShape(corner)
-              return this
-                  .clip(shape)
-                  .background(
-                      Brush.linearGradient(
-                          listOf(tint.copy(alpha = 0.17f * strength), tint.copy(alpha = 0.05f * strength)),
-                          start = Offset.Zero,
-                          end = Offset.Infinite,
-                      ),
-                  )
-                  .border(
-                      1.dp,
-                      Brush.linearGradient(
-                          listOf(Color.White.copy(alpha = 0.55f), Color.White.copy(alpha = 0.06f), Color.White.copy(alpha = 0.22f)),
-                          start = Offset.Zero,
-                          end = Offset.Infinite,
-                      ),
-                      shape,
-                  )
-                  .drawWithContent {
-                      drawRect(
-                          Brush.verticalGradient(
-                              listOf(Color.White.copy(alpha = 0.10f), Color.Transparent),
-                              endY = size.height * 0.4f,
-                          ),
-                      )
-                      drawContent()
-                  }
-          }
-
-          @Composable
-          fun GlassPanel(
-              modifier: Modifier = Modifier,
-              corner: Dp = 28.dp,
-              padding: Dp = 18.dp,
-              content: @Composable BoxScope.() -> Unit,
-          ) {
-              Box(modifier.glass(corner).padding(padding), content = content)
-          }
-
-          @Composable
-          fun GlassChip(
-              text: String,
-              modifier: Modifier = Modifier,
-              active: Boolean = false,
-              accent: Color = Cyan,
-              onClick: () -> Unit,
-          ) {
-              val bg by animateColorAsState(if (active) accent.copy(alpha = 0.45f) else Color.Transparent, label = "chip")
-              Box(
-                  modifier
-                      .glass(corner = 50.dp)
-                      .background(bg, RoundedCornerShape(50.dp))
-                      .clickable(onClick = onClick)
-                      .padding(horizontal = 16.dp, vertical = 11.dp),
-                  contentAlignment = Alignment.Center,
-              ) {
-                  Text(
-                      text,
-                      color = Color.White,
-                      fontSize = 14.sp,
-                      fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                      maxLines = 1,
-                  )
-              }
-          }
-          MAGNETSCAN_EOF
-
-          mkdir -p app/src/main/java/de/magnetscan/ui
-          cat > app/src/main/java/de/magnetscan/ui/MagnetApp.kt <<'MAGNETSCAN_EOF'
-          package de.magnetscan.ui
-
-          import android.content.Context
-          import android.content.Intent
-          import android.hardware.SensorManager
-          import android.os.Build
-          import android.os.VibrationEffect
-          import android.os.Vibrator
-          import android.os.VibratorManager
-          import androidx.compose.animation.Crossfade
-          import androidx.compose.animation.animateColorAsState
-          import androidx.compose.foundation.background
-          import androidx.compose.foundation.clickable
-          import androidx.compose.foundation.layout.Arrangement
-          import androidx.compose.foundation.layout.Box
-          import androidx.compose.foundation.layout.Column
-          import androidx.compose.foundation.layout.ColumnScope
-          import androidx.compose.foundation.layout.ExperimentalLayoutApi
-          import androidx.compose.foundation.layout.FlowRow
-          import androidx.compose.foundation.layout.Row
-          import androidx.compose.foundation.layout.Spacer
-          import androidx.compose.foundation.layout.WindowInsets
-          import androidx.compose.foundation.layout.aspectRatio
-          import androidx.compose.foundation.layout.fillMaxHeight
-          import androidx.compose.foundation.layout.fillMaxSize
-          import androidx.compose.foundation.layout.fillMaxWidth
-          import androidx.compose.foundation.layout.height
-          import androidx.compose.foundation.layout.padding
-          import androidx.compose.foundation.layout.safeDrawing
-          import androidx.compose.foundation.layout.size
-          import androidx.compose.foundation.layout.width
-          import androidx.compose.foundation.layout.windowInsetsPadding
-          import androidx.compose.foundation.rememberScrollState
-          import androidx.compose.foundation.shape.CircleShape
-          import androidx.compose.foundation.shape.RoundedCornerShape
-          import androidx.compose.foundation.verticalScroll
-          import androidx.compose.material3.MaterialTheme
-          import androidx.compose.material3.Switch
-          import androidx.compose.material3.SwitchDefaults
-          import androidx.compose.material3.Text
-          import androidx.compose.material3.darkColorScheme
-          import androidx.compose.runtime.Composable
-          import androidx.compose.runtime.LaunchedEffect
-          import androidx.compose.runtime.SideEffect
-          import androidx.compose.runtime.collectAsState
-          import androidx.compose.runtime.getValue
-          import androidx.compose.runtime.mutableIntStateOf
-          import androidx.compose.runtime.mutableStateOf
-          import androidx.compose.runtime.remember
-          import androidx.compose.runtime.rememberUpdatedState
-          import androidx.compose.runtime.saveable.rememberSaveable
-          import androidx.compose.runtime.setValue
-          import androidx.compose.ui.Alignment
-          import androidx.compose.ui.Modifier
-          import androidx.compose.ui.draw.clip
-          import androidx.compose.ui.graphics.Color
-          import androidx.compose.ui.platform.LocalContext
-          import androidx.compose.ui.text.font.FontWeight
-          import androidx.compose.ui.unit.dp
-          import androidx.compose.ui.unit.sp
-          import androidx.core.content.FileProvider
-          import de.magnetscan.audio.ToneFeedback
-          import de.magnetscan.sensor.DetectMode
-          import de.magnetscan.sensor.MagnetEngine
-          import de.magnetscan.sensor.MagnetState
-          import de.magnetscan.sensor.SensorInfo
-          import kotlinx.coroutines.delay
-          import java.io.File
-          import java.util.Locale
-          import kotlin.math.abs
-          import kotlin.math.sqrt
-
-          private val RANGES = listOf(20f to "Sehr hoch", 100f to "Hoch", 500f to "Mittel", 2000f to "Niedrig")
-          private val RATES = listOf(20000 to "50 Hz", 10000 to "100 Hz", 5000 to "200 Hz", 0 to "Max")
-
-          private fun levelFor(anomaly: Float, range: Float): Float {
-              if (anomaly < 1.5f) return 0f
-              return sqrt((anomaly / range).coerceIn(0f, 1f))
-          }
-
-          private fun statusFor(a: Float): Pair<String, Color> = when {
-              a < 2f -> "Kein Metall" to Mint
-              a < 10f -> "Schwaches Signal" to Cyan
-              a < 50f -> "Metall in der Nähe" to Violet
-              a < 300f -> "Metall sehr nah!" to Magenta
-              else -> "Starker Magnet!" to Amber
-          }
-
-          @Composable
-          fun MagnetApp(engine: MagnetEngine, tone: ToneFeedback) {
-              val st by engine.state.collectAsState()
-              var tab by rememberSaveable { mutableIntStateOf(0) }
-              var rangeIdx by rememberSaveable { mutableIntStateOf(1) }
-              var toneOn by rememberSaveable { mutableStateOf(false) }
-              var vibOn by rememberSaveable { mutableStateOf(false) }
-              val range = RANGES[rangeIdx].first
-              val level = levelFor(st.anomaly, range)
-              val ctx = LocalContext.current
-
-              SideEffect { tone.level = level }
-              LaunchedEffect(toneOn) { tone.enabled = toneOn }
-
-              val levelState = rememberUpdatedState(level)
-              LaunchedEffect(vibOn) {
-                  if (!vibOn) return@LaunchedEffect
-                  val vib = vibrator(ctx)
-                  while (true) {
-                      val l = levelState.value
-                      if (l > 0.2f && vib.hasVibrator()) {
-                          val amp = if (vib.hasAmplitudeControl()) (70 + 185 * l).toInt().coerceIn(1, 255) else VibrationEffect.DEFAULT_AMPLITUDE
-                          vib.vibrate(VibrationEffect.createOneShot(16, amp))
-                      }
-                      delay((450 - 390 * l).toLong().coerceAtLeast(60L))
-                  }
-              }
-
-              MaterialTheme(colorScheme = darkColorScheme(primary = Cyan, secondary = Violet, tertiary = Magenta)) {
-                  Box(Modifier.fillMaxSize().background(Color(0xFF070B1A))) {
-                      LiquidBackground(level)
-                      Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-                          if (!engine.available) {
-                              GlassPanel(Modifier.align(Alignment.Center).padding(24.dp)) {
-                                  Text("Dieses Gerät hat kein Magnetometer.", color = Color.White, fontSize = 18.sp)
-                              }
-                          } else {
-                              Crossfade(targetState = tab, label = "tab", modifier = Modifier.fillMaxSize()) { t ->
-                                  when (t) {
-                                      0 -> DetectorScreen(
-                                          st = st,
-                                          engine = engine,
-                                          rangeIdx = rangeIdx,
-                                          onRange = { rangeIdx = it },
-                                          toneOn = toneOn,
-                                          onTone = { toneOn = it },
-                                          vibOn = vibOn,
-                                          onVib = { vibOn = it },
-                                          onShare = { shareFile(ctx, it) },
-                                      )
-                                      1 -> ScopeScreen(st)
-                                      2 -> SpectrumScreen(st)
-                                      else -> SensorScreen(engine.info, st) { engine.clearCalibration() }
-                                  }
-                              }
-                          }
-                          GlassNavBar(
-                              selected = tab,
-                              onSelect = { tab = it },
-                              modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp, vertical = 12.dp),
-                          )
-                      }
-                  }
-              }
-          }
-
-          @Suppress("DEPRECATION")
-          private fun vibrator(ctx: Context): Vibrator =
-              if (Build.VERSION.SDK_INT >= 31) {
-                  (ctx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
-              } else {
-                  ctx.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
-              }
-
-          private fun shareFile(ctx: Context, f: File) {
-              val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", f)
-              val send = Intent(Intent.ACTION_SEND)
-                  .setType("text/csv")
-                  .putExtra(Intent.EXTRA_STREAM, uri)
-                  .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-              val chooser = Intent.createChooser(send, "Messung teilen").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-              ctx.startActivity(chooser)
-          }
-
-          // ---------------------------------------------------------------- Navigation
-
-          @Composable
-          private fun GlassNavBar(selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
-              val items = listOf("◎" to "Detektor", "∿" to "Oszi", "▥" to "Spektrum", "ⓘ" to "Sensor")
-              Row(
-                  modifier.fillMaxWidth().height(70.dp).glass(corner = 35.dp, strength = 1.3f).padding(6.dp),
-                  horizontalArrangement = Arrangement.SpaceEvenly,
-                  verticalAlignment = Alignment.CenterVertically,
-              ) {
-                  items.forEachIndexed { i, (icon, label) ->
-                      val sel = i == selected
-                      val bg by animateColorAsState(if (sel) Color.White.copy(alpha = 0.18f) else Color.Transparent, label = "nav")
-                      Column(
-                          Modifier
-                              .weight(1f)
-                              .fillMaxHeight()
-                              .clip(RoundedCornerShape(30.dp))
-                              .background(bg)
-                              .clickable { onSelect(i) },
-                          horizontalAlignment = Alignment.CenterHorizontally,
-                          verticalArrangement = Arrangement.Center,
-                      ) {
-                          Text(icon, fontSize = 20.sp, color = if (sel) Cyan else TextDim)
-                          Text(label, fontSize = 11.sp, color = if (sel) Color.White else TextDim)
-                      }
-                  }
-              }
-          }
-
-          @Composable
-          private fun ScreenColumn(content: @Composable ColumnScope.() -> Unit) {
-              Column(
-                  Modifier
-                      .fillMaxSize()
-                      .verticalScroll(rememberScrollState())
-                      .padding(horizontal = 16.dp)
-                      .padding(top = 8.dp, bottom = 100.dp),
-                  verticalArrangement = Arrangement.spacedBy(14.dp),
-                  content = content,
-              )
-          }
-
-          @Composable
-          private fun Header(title: String, subtitle: String) {
-              Column(Modifier.padding(horizontal = 4.dp, vertical = 6.dp)) {
-                  Text(title, color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-                  Text(subtitle, color = TextDim, fontSize = 14.sp)
-              }
-          }
-
-          @Composable
-          private fun SectionTitle(text: String) {
-              Text(text, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-          }
-
-          @Composable
-          private fun Dot(color: Color) {
-              Box(Modifier.size(10.dp).clip(CircleShape).background(color))
-          }
-
-          // ---------------------------------------------------------------- Detektor
-
-          @OptIn(ExperimentalLayoutApi::class)
-          @Composable
-          private fun DetectorScreen(
-              st: MagnetState,
-              engine: MagnetEngine,
-              rangeIdx: Int,
-              onRange: (Int) -> Unit,
-              toneOn: Boolean,
-              onTone: (Boolean) -> Unit,
-              vibOn: Boolean,
-              onVib: (Boolean) -> Unit,
-              onShare: (File) -> Unit,
-          ) {
-              var mode by remember { mutableStateOf(engine.mode) }
-              var auto by remember { mutableStateOf(engine.autoTrack) }
-              var rate by remember { mutableIntStateOf(engine.samplingPeriodUs) }
-              val (statusText, statusColor) = if (st.zeroing) "Nullen …" to TextDim else statusFor(st.anomaly)
-
-              ScreenColumn {
-                  Header(
-                      "MagnetScan",
-                      String.format(Locale.GERMANY, "%.0f Hz · Erdfeld %.0f µT ausgeblendet", st.sampleRate, st.earthField),
-                  )
-
-                  GlassPanel(Modifier.fillMaxWidth(), corner = 36.dp, padding = 10.dp) {
-                      Gauge(
-                          value = st.anomaly,
-                          range = RANGES[rangeIdx].first,
-                          label = statusText,
-                          labelColor = statusColor,
-                          modifier = Modifier.fillMaxWidth().aspectRatio(1f),
-                      )
-                  }
-
-                  if (st.calibrating) {
-                      CalibrationPanel(st) { engine.cancelCalibration() }
-                  }
-
-                  st.calMessage?.let { msg ->
-                      GlassPanel(Modifier.fillMaxWidth()) {
-                          Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                              Text(msg, color = Color.White, fontSize = 15.sp, lineHeight = 21.sp)
-                              GlassChip("OK") { engine.dismissCalMessage() }
-                          }
-                      }
-                  }
-
-                  if (!st.hasOwnCal && !st.calibrating && st.calMessage == null) {
-                      GlassPanel(Modifier.fillMaxWidth()) {
-                          Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                              Text(
-                                  "Tipp: Ändert sich der Wert schon beim Drehen? Dann einmal kalibrieren – " +
-                                      "danach bleibt die Anzeige beim Drehen fast ruhig.",
-                                  color = TextDim,
-                                  fontSize = 13.sp,
-                                  lineHeight = 19.sp,
-                              )
-                              GlassChip("◉ Jetzt kalibrieren", accent = Amber) { engine.startCalibration() }
-                          }
-                      }
-                  }
-
-                  if (!st.hasOwnCal && st.accuracy <= SensorManager.SENSOR_STATUS_ACCURACY_LOW) {
-                      GlassPanel(Modifier.fillMaxWidth()) {
-                          Text(
-                              "⚠ Sensor ungenau – bewege das Handy ein paar Mal in Form einer 8.",
-                              color = Amber,
-                              fontSize = 14.sp,
-                          )
-                      }
-                  }
-
-                  // Polfinder
-                  val dLen = sqrt(st.dirX * st.dirX + st.dirY * st.dirY + st.dirZ * st.dirZ)
-                  if (st.anomaly > 15f && dLen > 0f && abs(st.dirZ) > 0.6f * dLen) {
-                      GlassPanel(Modifier.fillMaxWidth()) {
-                          Row(verticalAlignment = Alignment.CenterVertically) {
-                              Dot(if (st.dirZ > 0) Magenta else Cyan)
-                              Spacer(Modifier.width(10.dp))
-                              Text(
-                                  if (st.dirZ > 0) "Polfinder: Nordpol hinter dem Handy" else "Polfinder: Südpol hinter dem Handy",
-                                  color = Color.White,
-                                  fontSize = 15.sp,
-                              )
-                          }
-                      }
-                  }
-
-                  FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                      GlassChip("⟲ Nullen", active = st.zeroing) { engine.zero() }
-                      GlassChip("◉ Kalibrieren", active = st.calibrating, accent = Amber) {
-                          if (st.calibrating) engine.cancelCalibration() else engine.startCalibration()
-                      }
-                      GlassChip(if (toneOn) "♪ Ton an" else "♪ Ton aus", active = toneOn) { onTone(!toneOn) }
-                      GlassChip(if (vibOn) "≋ Vibration an" else "≋ Vibration aus", active = vibOn) { onVib(!vibOn) }
-                  }
-
-                  GlassPanel(Modifier.fillMaxWidth()) {
-                      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                          Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                              Column(Modifier.weight(1f)) {
-                                  SectionTitle("Verlauf")
-                                  Text(
-                                      "Spitze: ${fmt(st.peak)} µT",
-                                      color = TextDim,
-                                      fontSize = 13.sp,
-                                  )
-                              }
-                              GlassChip("Spitze zurücksetzen") { engine.resetPeak() }
-                          }
-                          LinePlot(
-                              series = listOf(st.histA to Magenta),
-                              fixedMin = 0f,
-                              fixedMax = 5f,
-                              fill = true,
-                              modifier = Modifier.fillMaxWidth().height(90.dp),
-                          )
-                      }
-                  }
-
-                  GlassPanel(Modifier.fillMaxWidth()) {
-                      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                          SectionTitle("Empfindlichkeit")
-                          FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                              RANGES.forEachIndexed { i, (r, name) ->
-                                  GlassChip("$name (${r.toInt()} µT)", active = i == rangeIdx) { onRange(i) }
-                              }
-                          }
-                          SectionTitle("Erdfeld-Kompensation")
-                          FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                              GlassChip("3D (Gyroskop)", active = mode == DetectMode.VECTOR, accent = Violet) {
-                                  mode = DetectMode.VECTOR; engine.mode = DetectMode.VECTOR
-                              }
-                              GlassChip("Nur Feldstärke", active = mode == DetectMode.MAGNITUDE, accent = Violet) {
-                                  mode = DetectMode.MAGNITUDE; engine.mode = DetectMode.MAGNITUDE
-                              }
-                          }
-                          Text(
-                              if (mode == DetectMode.VECTOR) {
-                                  if (st.vectorActive) {
-                                      "Das Erdfeld wird als 3D-Vektor herausgerechnet – das Handy darf gedreht werden."
-                                  } else {
-                                      "Kein Gyroskop-Signal – nutze vorerst nur die Feldstärke."
-                                  }
-                              } else {
-                                  "Nur die Gesamtstärke zählt. Robust, aber schwache Objekte fallen weniger auf."
-                              },
-                              color = TextDim,
-                              fontSize = 13.sp,
-                          )
-                          Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                              Column(Modifier.weight(1f)) {
-                                  Text("Automatisch nachführen", color = Color.White, fontSize = 15.sp)
-                                  Text("Gleicht langsames Driften aus (8 s)", color = TextDim, fontSize = 12.sp)
-                              }
-                              Switch(
-                                  checked = auto,
-                                  onCheckedChange = { auto = it; engine.autoTrack = it },
-                                  colors = SwitchDefaults.colors(checkedTrackColor = Violet),
-                              )
-                          }
-                          SectionTitle("Messrate")
-                          FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                              RATES.forEach { (us, name) ->
-                                  GlassChip(name, active = us == rate, accent = Mint) {
-                                      rate = us; engine.setSamplingPeriod(us)
-                                  }
-                              }
-                          }
-                      }
-                  }
-
-                  GlassChip(
-                      if (st.recording) "■ Stoppen & teilen (${st.recordedSamples} Werte)" else "● Messung aufzeichnen (CSV)",
-                      active = st.recording,
-                      accent = Magenta,
-                      modifier = Modifier.fillMaxWidth(),
-                  ) {
-                      if (st.recording) engine.stopRecording(onShare) else engine.startRecording()
-                  }
-              }
-          }
-
-          @Composable
-          private fun CalibrationPanel(st: MagnetState, onCancel: () -> Unit) {
-              GlassPanel(Modifier.fillMaxWidth()) {
-                  Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                      SectionTitle("Kalibrierung läuft – ${(st.calProgress * 100).toInt()} %")
-                      Text(
-                          "Drehe das Handy langsam in ALLE Richtungen: Bildschirm nach oben und unten, " +
-                              "hochkant, quer, auf den Kopf – wie beim Zeichnen einer 8 in der Luft. " +
-                              "Halte dabei Abstand zu Metall, Magneten und Laptops. " +
-                              "S Pen im Handy lassen, magnetische Hülle abnehmen.",
-                          color = TextDim,
-                          fontSize = 13.sp,
-                          lineHeight = 19.sp,
-                      )
-                      Bar("Gesamt", st.calProgress, Amber)
-                      Bar("Achse X", st.calCoverage.getOrElse(0) { 0f }, Cyan)
-                      Bar("Achse Y", st.calCoverage.getOrElse(1) { 0f }, Magenta)
-                      Bar("Achse Z", st.calCoverage.getOrElse(2) { 0f }, Violet)
-                      GlassChip("Abbrechen", onClick = onCancel)
-                  }
-              }
-          }
-
-          @Composable
-          private fun Bar(label: String, value: Float, color: Color) {
-              Row(verticalAlignment = Alignment.CenterVertically) {
-                  Text(label, color = TextDim, fontSize = 12.sp, modifier = Modifier.width(64.dp))
-                  Box(
-                      Modifier
-                          .weight(1f)
-                          .height(10.dp)
-                          .clip(RoundedCornerShape(5.dp))
-                          .background(Color.White.copy(alpha = 0.10f)),
-                  ) {
-                      Box(
-                          Modifier
-                              .fillMaxHeight()
-                              .fillMaxWidth(value.coerceIn(0f, 1f))
-                              .clip(RoundedCornerShape(5.dp))
-                              .background(color),
-                      )
-                  }
-              }
-          }
-
-          // ---------------------------------------------------------------- Oszilloskop
-
-          @Composable
-          private fun ScopeScreen(st: MagnetState) {
-              val seconds = if (st.sampleRate > 0f) st.histX.size / st.sampleRate else 0f
-              ScreenColumn {
-                  Header("Oszilloskop", String.format(Locale.GERMANY, "Rohdaten · letzte %.1f s · %.0f Hz", seconds, st.sampleRate))
-                  GlassPanel(Modifier.fillMaxWidth()) {
-                      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                          SectionTitle("Achsen X / Y / Z")
-                          Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                              Legend("X ${fmtSigned(st.x)}", Cyan)
-                              Legend("Y ${fmtSigned(st.y)}", Magenta)
-                              Legend("Z ${fmtSigned(st.z)}", Amber)
-                          }
-                          LinePlot(
-                              series = listOf(st.histX to Cyan, st.histY to Magenta, st.histZ to Amber),
-                              modifier = Modifier.fillMaxWidth().height(180.dp),
-                          )
-                      }
-                  }
-                  GlassPanel(Modifier.fillMaxWidth()) {
-                      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                          SectionTitle("Gesamtstärke |B| = ${fmt(st.magnitude)} µT")
-                          LinePlot(series = listOf(st.histM to Violet), fill = true, modifier = Modifier.fillMaxWidth().height(130.dp))
-                      }
-                  }
-                  GlassPanel(Modifier.fillMaxWidth()) {
-                      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                          SectionTitle("Ohne Erdfeld = ${fmt(st.anomaly)} µT")
-                          LinePlot(
-                              series = listOf(st.histA to Mint),
-                              fixedMin = 0f,
-                              fill = true,
-                              modifier = Modifier.fillMaxWidth().height(130.dp),
-                          )
-                      }
-                  }
-              }
-          }
-
-          private fun fmtSigned(v: Float) = String.format(Locale.GERMANY, "%+.1f", v)
-
-          @Composable
-          private fun Legend(text: String, color: Color) {
-              Row(verticalAlignment = Alignment.CenterVertically) {
-                  Dot(color)
-                  Spacer(Modifier.width(6.dp))
-                  Text(text, color = Color.White, fontSize = 13.sp)
-              }
-          }
-
-          // ---------------------------------------------------------------- Spektrum
-
-          @Composable
-          private fun SpectrumScreen(st: MagnetState) {
-              val nyquist = st.sampleRate / 2f
-              ScreenColumn {
-                  Header("Spektrum", String.format(Locale.GERMANY, "Wechselfelder 0 – %.0f Hz", nyquist))
-                  GlassPanel(Modifier.fillMaxWidth()) {
-                      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                          SectionTitle("Frequenzanalyse (FFT)")
-                          if (st.spectrum.isEmpty()) {
-                              Text("Sammle Messwerte …", color = TextDim, fontSize = 14.sp)
-                          } else {
-                              SpectrumPlot(
-                                  spectrum = st.spectrum,
-                                  df = st.spectrumDf,
-                                  markFreq = st.humFreq,
-                                  modifier = Modifier.fillMaxWidth().height(200.dp),
-                              )
-                              Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                  Text("0 Hz", color = TextDim, fontSize = 11.sp)
-                                  Text(String.format(Locale.GERMANY, "%.0f", nyquist / 2f), color = TextDim, fontSize = 11.sp)
-                                  Text(String.format(Locale.GERMANY, "%.0f Hz", nyquist), color = TextDim, fontSize = 11.sp)
-                              }
-                          }
-                      }
-                  }
-
-                  Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                      StatTile(
-                          title = "Netzbrummen ${st.humFreq.toInt()} Hz",
-                          value = if (nyquist < st.humFreq + 2f) "–" else String.format(Locale.GERMANY, "%.2f µT", st.humAmp),
-                          hint = if (nyquist < st.humFreq + 2f) "Messrate zu niedrig" else humHint(st.humAmp),
-                          color = Amber,
-                          modifier = Modifier.weight(1f),
-                      )
-                      StatTile(
-                          title = "Stärkste Frequenz",
-                          value = if (st.domAmp > 0.05f) String.format(Locale.GERMANY, "%.1f Hz", st.domFreq) else "–",
-                          hint = if (st.domAmp > 0.05f) String.format(Locale.GERMANY, "≈ %.0f U/min", st.domFreq * 60f) else "kein Signal",
-                          color = Cyan,
-                          modifier = Modifier.weight(1f),
-                      )
-                  }
-
-                  GlassPanel(Modifier.fillMaxWidth()) {
-                      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                          SectionTitle("Was du hier siehst")
-                          Text(
-                              "• Stromkabel, Netzteile und Trafos erzeugen ein 50-Hz-Wechselfeld – halte das Handy nah an eine " +
-                                  "Steckdose oder ein Ladegerät.\n" +
-                                  "• Drehzahlmesser: Klebe einen kleinen Magneten auf etwas Drehendes (Ventilator, Rad). " +
-                                  "Die stärkste Frequenz × 60 = Umdrehungen pro Minute.\n" +
-                                  "• Gemessen werden kann nur bis zur halben Messrate (bei 200 Hz also bis 100 Hz). " +
-                                  "Manche Sensoren filtern intern – dann bleibt das 50-Hz-Signal schwach.",
-                              color = TextDim,
-                              fontSize = 13.sp,
-                              lineHeight = 19.sp,
-                          )
-                      }
-                  }
-              }
-          }
-
-          private fun humHint(a: Float) = when {
-              a < 0.1f -> "kaum Wechselfeld"
-              a < 1f -> "schwaches Wechselfeld"
-              else -> "starkes Wechselfeld!"
-          }
-
-          @Composable
-          private fun StatTile(title: String, value: String, hint: String, color: Color, modifier: Modifier = Modifier) {
-              GlassPanel(modifier) {
-                  Column {
-                      Text(title, color = TextDim, fontSize = 12.sp)
-                      Text(value, color = color, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
-                      Text(hint, color = TextDim, fontSize = 12.sp)
-                  }
-              }
-          }
-
-          // ---------------------------------------------------------------- Sensor-Info
-
-          @Composable
-          private fun SensorScreen(info: SensorInfo?, st: MagnetState, onClearCal: () -> Unit) {
-              ScreenColumn {
-                  Header("Sensor", "Was in deinem Handy steckt")
-                  if (info != null) {
-                      GlassPanel(Modifier.fillMaxWidth()) {
-                          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                              InfoRow("Chip", info.name)
-                              InfoRow("Hersteller", info.vendor)
-                              InfoRow("Messbereich", "± ${info.maxRangeUt.toInt()} µT")
-                              InfoRow("Auflösung", String.format(Locale.GERMANY, "%.3f µT", info.resolutionUt))
-                              InfoRow("Max. Messrate (laut Chip)", String.format(Locale.GERMANY, "%.0f Hz", info.maxRateHz))
-                              InfoRow("Aktuelle Messrate", String.format(Locale.GERMANY, "%.0f Hz", st.sampleRate))
-                              InfoRow("Stromverbrauch", String.format(Locale.GERMANY, "%.2f mA", info.powerMa))
-                              InfoRow("Puffer (FIFO)", "${info.fifoMax} Werte")
-                              InfoRow("Gyroskop-Lage", if (info.hasGameRotation) "vorhanden" else "fehlt")
-                              InfoRow("Datenquelle", if (st.usingRaw) "Rohdaten (unkalibriert)" else "Android-kalibriert")
-                              InfoRow(
-                                  "Eigene Kalibrierung",
-                                  if (st.hasOwnCal) String.format(Locale.GERMANY, "aktiv (± %.1f µT)", st.calRms) else "keine",
-                              )
-                              if (!st.hasOwnCal) InfoRow("Android-Genauigkeit", accuracyText(st.accuracy))
-                          }
-                      }
-                  }
-                  if (st.hasOwnCal) {
-                      GlassChip("Eigene Kalibrierung löschen", accent = Magenta) { onClearCal() }
-                  }
-                  GlassPanel(Modifier.fillMaxWidth()) {
-                      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                          SectionTitle("Warum sich der Wert beim Drehen ändert")
-                          Text(
-                              "Das Handy ist selbst ein bisschen magnetisch (Lautsprecher, Vibrationsmotor, Kamera, " +
-                                  "S Pen) und seine Metallteile verzerren das Erdfeld. Die Kalibrierung misst das und " +
-                                  "rechnet es heraus. Ein Rest von 1–3 µT ist normales Sensorrauschen. " +
-                                  "Wichtig: Magnetische Hüllen, Ringhalter und ein herausgezogener S Pen verändern das " +
-                                  "Eigenfeld – dann neu kalibrieren.",
-                              color = TextDim,
-                              fontSize = 13.sp,
-                              lineHeight = 19.sp,
-                          )
-                      }
-                  }
-                  GlassPanel(Modifier.fillMaxWidth()) {
-                      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                          SectionTitle("Was der Detektor findet")
-                          Text(
-                              "✓ Eisen, Stahl, Nickel: Schrauben, Nägel, Werkzeug, Stahlträger (wenige cm)\n" +
-                                  "✓ Magnete, Lautsprecher, Motoren (bis ca. 20–50 cm)\n" +
-                                  "✓ Stromdurchflossene Kabel (Wechselfeld, siehe Spektrum)\n" +
-                                  "✗ Gold, Silber, Kupfer, Aluminium – sie sind nicht magnetisch. " +
-                                  "Dafür bräuchte man eine Suchspule wie bei echten Metalldetektoren.\n\n" +
-                                  "Tipp: Der Sensor sitzt meist oben im Handy. Halte diese Stelle an das Objekt.",
-                              color = TextDim,
-                              fontSize = 13.sp,
-                              lineHeight = 19.sp,
-                          )
-                      }
-                  }
-                  GlassPanel(Modifier.fillMaxWidth()) {
-                      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                          SectionTitle("Kann man WLAN messen?")
-                          Text(
-                              "Nein. WLAN funkt mit 2,4 bis 6 Gigahertz, also Milliarden Schwingungen pro Sekunde. " +
-                                  "Das Magnetometer schafft höchstens ein paar Hundert Messungen pro Sekunde – " +
-                                  "rund zehn Millionen Mal zu langsam. Funkwellen sind für diesen Sensor unsichtbar.",
-                              color = TextDim,
-                              fontSize = 13.sp,
-                              lineHeight = 19.sp,
-                          )
-                      }
-                  }
-              }
-          }
-
-          private fun accuracyText(a: Int) = when (a) {
-              SensorManager.SENSOR_STATUS_ACCURACY_HIGH -> "hoch"
-              SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM -> "mittel"
-              SensorManager.SENSOR_STATUS_ACCURACY_LOW -> "niedrig"
-              else -> "unzuverlässig"
-          }
-
-          @Composable
-          private fun InfoRow(label: String, value: String) {
-              Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-                  Text(label, color = TextDim, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                  Text(value, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-              }
-          }
-          MAGNETSCAN_EOF
-
-          mkdir -p app/src/main/res/drawable
-          cat > app/src/main/res/drawable/ic_launcher_background.xml <<'MAGNETSCAN_EOF'
-          <?xml version="1.0" encoding="utf-8"?>
-          <vector xmlns:android="http://schemas.android.com/apk/res/android"
-              xmlns:aapt="http://schemas.android.com/aapt"
-              android:width="108dp" android:height="108dp"
-              android:viewportWidth="108" android:viewportHeight="108">
-              <path android:pathData="M0,0h108v108h-108z">
-                  <aapt:attr name="android:fillColor">
-                      <gradient android:type="linear"
-                          android:startX="0" android:startY="0" android:endX="108" android:endY="108"
-                          android:startColor="#FF1A1F5C" android:endColor="#FF05060F" />
-                  </aapt:attr>
-              </path>
-          </vector>
-          MAGNETSCAN_EOF
-
-          mkdir -p app/src/main/res/drawable
-          cat > app/src/main/res/drawable/ic_launcher_foreground.xml <<'MAGNETSCAN_EOF'
-          <?xml version="1.0" encoding="utf-8"?>
-          <vector xmlns:android="http://schemas.android.com/apk/res/android"
-              android:width="108dp" android:height="108dp"
-              android:viewportWidth="108" android:viewportHeight="108">
-              <!-- Glasring -->
-              <path android:strokeColor="#664DE8FF" android:strokeWidth="2"
-                  android:pathData="M54,30a24,24 0,1 1,0 48a24,24 0,1 1,0 -48z" />
-              <!-- Hufeisenmagnet -->
-              <path android:strokeColor="#FF4DE8FF" android:strokeWidth="7" android:strokeLineCap="butt"
-                  android:pathData="M42,40 L42,56 A12,12 0,0 0 66,56 L66,40" />
-              <path android:fillColor="#FFFF4DB8" android:pathData="M38.5,36h7v7h-7z" />
-              <path android:fillColor="#FFFFFFFF" android:pathData="M62.5,36h7v7h-7z" />
-          </vector>
-          MAGNETSCAN_EOF
-
-          mkdir -p app/src/main/res/mipmap-anydpi-v26
-          cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'MAGNETSCAN_EOF'
-          <?xml version="1.0" encoding="utf-8"?>
-          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-              <background android:drawable="@drawable/ic_launcher_background" />
-              <foreground android:drawable="@drawable/ic_launcher_foreground" />
-          </adaptive-icon>
-          MAGNETSCAN_EOF
-
-          mkdir -p app/src/main/res/values
-          cat > app/src/main/res/values/colors.xml <<'MAGNETSCAN_EOF'
-          <resources>
-              <color name="bg">#FF070B1A</color>
-          </resources>
-          MAGNETSCAN_EOF
-
-          mkdir -p app/src/main/res/values
-          cat > app/src/main/res/values/strings.xml <<'MAGNETSCAN_EOF'
-          <resources>
-              <string name="app_name">MagnetScan</string>
-          </resources>
-          MAGNETSCAN_EOF
-
-          mkdir -p app/src/main/res/values
-          cat > app/src/main/res/values/themes.xml <<'MAGNETSCAN_EOF'
-          <resources>
-              <style name="Theme.MagnetScan" parent="android:Theme.Material.NoActionBar">
-                  <item name="android:windowBackground">@color/bg</item>
-                  <item name="android:statusBarColor">@android:color/transparent</item>
-                  <item name="android:navigationBarColor">@android:color/transparent</item>
-              </style>
-          </resources>
-          MAGNETSCAN_EOF
-
-          mkdir -p app/src/main/res/xml
-          cat > app/src/main/res/xml/file_paths.xml <<'MAGNETSCAN_EOF'
-          <?xml version="1.0" encoding="utf-8"?>
-          <paths>
-              <cache-path name="recordings" path="recordings/" />
-          </paths>
-          MAGNETSCAN_EOF
-
-      - name: APK bauen
-        shell: bash
-        working-directory: MagnetScan
-        run: gradle assembleDebug --no-daemon --stacktrace
+          pip install --upgrade pip
+          pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          pip install numpy pillow
+
+      - name: Trainingsskript schreiben
+        run: |
+          cat > train.py <<'GLASBILD_EOF'
+          # GlasBild – eigenes Bildmodell, trainiert von 0 (zufaellige Gewichte) auf echten Fotos.
+          # Architektur: klassen-konditioniertes GAN (Generator + Projektions-Diskriminator, Hinge-Loss).
+          # Export: Generator mit eingefalteter BatchNorm als float32-Binaerdatei fuer die JS-Engine der App.
+          import json, math, os, struct, time
+          import numpy as np
+          import torch, torch.nn as nn, torch.nn.functional as F
+          from torch.nn.utils import spectral_norm as SN
+
+          torch.manual_seed(int(os.environ.get("SEED", "1")))
+          torch.set_num_threads(os.cpu_count() or 4)
+
+          EPOCHS   = int(os.environ.get("EPOCHS", "20"))
+          MINUTES  = float(os.environ.get("TRAIN_MINUTES", "150"))
+          WIDTH    = int(os.environ.get("WIDTH", "64"))
+          BATCH    = int(os.environ.get("BATCH", "128"))
+          SMOKE    = os.environ.get("SMOKE", "0") == "1"
+          OUT      = os.environ.get("OUT", "modell")
+          ZDIM     = 128
+          CLASSES  = ["airplane", "automobile", "bird", "cat", "deer", "dog", "frog", "horse", "ship", "truck"]
+          NC       = len(CLASSES)
+          os.makedirs(OUT, exist_ok=True)
+
+          class G(nn.Module):
+              def __init__(s, w):
+                  super().__init__()
+                  s.w = w
+                  s.fc  = nn.Linear(ZDIM + NC, 4 * 4 * w * 4)
+                  s.bn0 = nn.BatchNorm2d(w * 4)
+                  s.up1 = nn.ConvTranspose2d(w * 4, w * 2, 4, 2, 1); s.bn1 = nn.BatchNorm2d(w * 2)
+                  s.up2 = nn.ConvTranspose2d(w * 2, w,     4, 2, 1); s.bn2 = nn.BatchNorm2d(w)
+                  s.up3 = nn.ConvTranspose2d(w, w // 2,    4, 2, 1); s.bn3 = nn.BatchNorm2d(w // 2)
+                  s.out = nn.Conv2d(w // 2, 3, 3, 1, 1)
+              def forward(s, z, y):
+                  h = s.fc(torch.cat([z, F.one_hot(y, NC).float()], 1)).view(-1, s.w * 4, 4, 4)
+                  h = F.relu(s.bn0(h))
+                  h = F.relu(s.bn1(s.up1(h)))
+                  h = F.relu(s.bn2(s.up2(h)))
+                  h = F.relu(s.bn3(s.up3(h)))
+                  return torch.tanh(s.out(h))
+
+          class D(nn.Module):
+              def __init__(s, w):
+                  super().__init__()
+                  s.c1 = SN(nn.Conv2d(3, w, 3, 1, 1));      s.c2 = SN(nn.Conv2d(w, w, 4, 2, 1))
+                  s.c3 = SN(nn.Conv2d(w, w * 2, 3, 1, 1));  s.c4 = SN(nn.Conv2d(w * 2, w * 2, 4, 2, 1))
+                  s.c5 = SN(nn.Conv2d(w * 2, w * 4, 3, 1, 1)); s.c6 = SN(nn.Conv2d(w * 4, w * 4, 4, 2, 1))
+                  s.lin = SN(nn.Linear(w * 4, 1)); s.emb = SN(nn.Embedding(NC, w * 4))
+              def forward(s, x, y):
+                  h = x
+                  for c in [s.c1, s.c2, s.c3, s.c4, s.c5, s.c6]:
+                      h = F.leaky_relu(c(h), 0.1)
+                  h = h.sum([2, 3])
+                  return s.lin(h).squeeze(1) + (s.emb(y) * h).sum(1)
+
+          def load_data():
+              if SMOKE:
+                  x = torch.rand(512, 3, 32, 32) * 2 - 1; y = torch.randint(0, NC, (512,))
+                  return x, y
+              import torchvision
+              ds = torchvision.datasets.CIFAR10("daten", train=True, download=True)   # 50.000 echte Fotos
+              x = torch.tensor(ds.data).permute(0, 3, 1, 2).float() / 127.5 - 1
+              y = torch.tensor(ds.targets)
+              return x, y
+
+          def main():
+              x_all, y_all = load_data()
+              n = len(x_all)
+              g, d = G(WIDTH), D(WIDTH)
+              g_ema = G(WIDTH); g_ema.load_state_dict(g.state_dict()); g_ema.eval()
+              for p in g_ema.parameters(): p.requires_grad_(False)
+              gp = sum(p.numel() for p in g.parameters()); dp = sum(p.numel() for p in d.parameters())
+              print(f"Generator-Parameter: {gp:,} | Diskriminator-Parameter: {dp:,} | Bilder: {n}", flush=True)
+              og = torch.optim.Adam(g.parameters(), 2e-4, betas=(0.0, 0.9))
+              od = torch.optim.Adam(d.parameters(), 2e-4, betas=(0.0, 0.9))
+              t0 = time.time(); step = 0; stop = False
+              for ep in range(EPOCHS):
+                  perm = torch.randperm(n)
+                  for i in range(0, n - BATCH + 1, BATCH):
+                      idx = perm[i:i + BATCH]
+                      xr, yr = x_all[idx], y_all[idx]
+                      if torch.rand(1).item() < 0.5: xr = xr.flip(3)          # Augmentation: Spiegeln
+                      z = torch.randn(BATCH, ZDIM); yf = torch.randint(0, NC, (BATCH,))
+                      xf = g(z, yf)
+                      ld = F.relu(1 - d(xr, yr)).mean() + F.relu(1 + d(xf.detach(), yf)).mean()
+                      od.zero_grad(set_to_none=True); ld.backward(); od.step()
+                      lg = -d(xf, yf).mean()
+                      og.zero_grad(set_to_none=True); lg.backward(); og.step()
+                      with torch.no_grad():
+                          beta = 0.999 if step > 1000 else 0.0
+                          for pe, p in zip(g_ema.parameters(), g.parameters()): pe.lerp_(p, 1 - beta)
+                          for be, b in zip(g_ema.buffers(), g.buffers()): be.copy_(b)
+                      step += 1
+                      if step % 100 == 0:
+                          print(f"Epoche {ep+1}/{EPOCHS} Schritt {step} | D {ld.item():.3f} | G {lg.item():.3f} | {(time.time()-t0)/60:.1f} min", flush=True)
+                      if (time.time() - t0) / 60 > MINUTES:
+                          print("Zeitbudget erreicht – Training wird beendet.", flush=True); stop = True; break
+                  if stop: break
+              export(g_ema, step)
+
+          def fold(conv_w, conv_b, bn, transposed):
+              s = bn.weight / torch.sqrt(bn.running_var + bn.eps)
+              if transposed: w = conv_w * s.view(1, -1, 1, 1)
+              else:          w = conv_w * s.view(-1, 1)          # Linear: (out, in) -> per Kanal unten behandelt
+              b = (conv_b - bn.running_mean) * s + bn.bias
+              return w, b
+
+          @torch.no_grad()
+          def export(g, steps):
+              g.eval(); w = g.w
+              tensors = []
+              # FC + BN0: BN wirkt pro Kanal c auf Features c*16..c*16+15
+              s0 = g.bn0.weight / torch.sqrt(g.bn0.running_var + g.bn0.eps)
+              sh0 = g.bn0.bias - g.bn0.running_mean * s0
+              sf = s0.repeat_interleave(16); shf = sh0.repeat_interleave(16)
+              tensors.append(("fc.w", g.fc.weight * sf.view(-1, 1)))
+              tensors.append(("fc.b", g.fc.bias * sf + shf))
+              for k, (up, bn) in enumerate([(g.up1, g.bn1), (g.up2, g.bn2), (g.up3, g.bn3)], 1):
+                  wt, bt = fold(up.weight, up.bias, bn, True)
+                  tensors.append((f"up{k}.w", wt)); tensors.append((f"up{k}.b", bt))
+              tensors.append(("out.w", g.out.weight)); tensors.append(("out.b", g.out.bias))
+              meta = {"name": "GlasBild-GAN", "zdim": ZDIM, "width": w, "classes": CLASSES, "size": 32,
+                      "steps": steps, "params": int(sum(p.numel() for p in g.parameters())), "tensors": []}
+              off = 0
+              with open(os.path.join(OUT, "model.bin"), "wb") as f:
+                  for name, t in tensors:
+                      a = t.detach().float().contiguous().numpy()
+                      f.write(a.tobytes())
+                      meta["tensors"].append({"name": name, "shape": list(a.shape), "offset": off})
+                      off += a.size
+              # Referenzausgabe zum Testen der JS-Engine
+              z = torch.randn(1, ZDIM, generator=torch.Generator().manual_seed(7)); y = torch.tensor([3])
+              ref = g(z, y)[0].permute(1, 2, 0).flatten()
+              meta["test"] = {"z": z[0].tolist(), "label": 3, "out": ref[:48].tolist(), "sum": float(ref.sum())}
+              with open(os.path.join(OUT, "model.json"), "w") as f: json.dump(meta, f)
+              # Vorschau-Raster: 10 Klassen x 10 Bilder
+              zz = torch.randn(100, ZDIM); yy = torch.arange(NC).repeat_interleave(10)
+              im = ((g(zz, yy) + 1) * 127.5).clamp(0, 255).byte()
+              grid = im.view(10, 10, 3, 32, 32).permute(0, 3, 1, 4, 2).reshape(320, 320, 3).numpy()
+              from PIL import Image; Image.fromarray(grid).save(os.path.join(OUT, "vorschau.png"))
+              print(f"Export fertig: {meta['params']:,} Parameter, {off*4/1e6:.1f} MB", flush=True)
+
+          if __name__ == "__main__":
+              main()
+          GLASBILD_EOF
+
+      - name: Trainieren (echte Fotos, zufällige Startgewichte)
+        run: python train.py
 
       - uses: actions/upload-artifact@v4
         with:
-          name: MagnetScan-APK
-          path: MagnetScan/app/build/outputs/apk/debug/*.apk
+          name: modell
+          path: modell/
+
+  app:
+    name: Liquid-Glass-App bauen
+    needs: train
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: App-Dateien schreiben
+        run: |
+          mkdir -p www/model
+          cat > www/index.html <<'GLASBILD_EOF'
+          <!doctype html>
+          <html lang="de">
+          <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+          <meta name="theme-color" content="#0b0f1e">
+          <title>GlasBild</title>
+          <link rel="stylesheet" href="style.css">
+          </head>
+          <body>
+          <div class="bg" aria-hidden="true"><i class="b1"></i><i class="b2"></i><i class="b3"></i><i class="b4"></i></div>
+
+          <header class="glass top">
+            <div class="logo"><span class="dot"></span><b>GlasBild</b></div>
+            <div class="status" id="status">Modell lädt …</div>
+          </header>
+
+          <main id="chat">
+            <div class="msg ai">
+              <div class="glass bubble">
+                Hallo! Ich bin ein <b>eigenes, lokal laufendes Bildmodell</b> – kein Server, kein API-Key.
+                Ich kann nur Bilder erstellen. Sag mir, was du sehen willst, z. B. <i>„ein Hund“</i>, <i>„Schiffe“</i> oder <i>„ein rotes Auto“</i>.
+                <div class="chips" id="chips"></div>
+              </div>
+            </div>
+          </main>
+
+          <footer class="composer-wrap">
+            <form class="glass composer" id="form" autocomplete="off">
+              <button type="button" class="icon" id="optBtn" title="Parameter" aria-label="Parameter">
+                <svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
+              </button>
+              <textarea id="prompt" rows="1" placeholder="Beschreibe ein Bild …"></textarea>
+              <button type="submit" class="icon send" id="send" aria-label="Senden">
+                <svg viewBox="0 0 24 24" class="i-send"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+                <svg viewBox="0 0 24 24" class="i-stop"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>
+              </button>
+            </form>
+          </footer>
+
+          <div class="sheet-bg" id="sheetBg"></div>
+          <section class="glass sheet" id="sheet" aria-label="Parameter">
+            <div class="grab"></div>
+            <h2>Parameter</h2>
+            <div class="grid">
+              <label>Bilder pro Durchgang (n)<input type="range" id="n" min="1" max="10" value="4"><output></output></label>
+              <label>Größe (size)
+                <select id="size"><option>256x256</option><option selected>512x512</option><option>1024x1024</option><option>1024x1536</option><option>1536x1024</option></select></label>
+              <label>Qualität (quality)
+                <select id="quality"><option value="auto" selected>auto</option><option>low</option><option>medium</option><option>high</option></select></label>
+              <label>Stil (style)
+                <select id="style"><option value="vivid" selected>vivid</option><option value="natural">natural</option></select></label>
+              <label>Hintergrund (background)
+                <select id="background"><option selected>auto</option><option>opaque</option><option>transparent</option></select></label>
+              <label>Format (output_format)
+                <select id="format"><option selected>png</option><option>jpeg</option><option>webp</option></select></label>
+              <label>Kompression (output_compression)<input type="range" id="compression" min="0" max="100" value="90"><output></output></label>
+              <label>Seed (leer = zufällig)<input type="number" id="seed" placeholder="zufällig"></label>
+              <label>Truncation (Kreativität)<input type="range" id="trunc" min="0.2" max="3" step="0.1" value="1.2"><output></output></label>
+              <label>Bilder pro Sekunde<input type="range" id="rate" min="1" max="30" value="8"><output></output></label>
+              <label class="switch"><input type="checkbox" id="auto" checked><span></span>Auto-Stream (läuft weiter bis Stopp)</label>
+            </div>
+            <p class="note" id="modelInfo"></p>
+          </section>
+
+          <div class="lightbox" id="lightbox"><img id="lbImg" alt=""><div class="glass lb-bar"><span id="lbInfo"></span><a id="lbDl" download>Speichern</a></div></div>
+
+          <script src="app.js"></script>
+          </body>
+          </html>
+          GLASBILD_EOF
+          cat > www/style.css <<'GLASBILD_EOF'
+          :root {
+            --bg: #0b0f1e; --text: #f4f6ff; --muted: rgba(244,246,255,.62);
+            --glass: rgba(255,255,255,.10); --glass-strong: rgba(255,255,255,.16);
+            --edge: rgba(255,255,255,.28); --edge-low: rgba(255,255,255,.06);
+            --accent: #8ab4ff; --accent2: #c79bff;
+            --blur: saturate(180%) blur(22px);
+            --r: 26px;
+          }
+          @media (prefers-color-scheme: light) {
+            :root { --bg: #e9eefb; --text: #0e1330; --muted: rgba(14,19,48,.6);
+              --glass: rgba(255,255,255,.45); --glass-strong: rgba(255,255,255,.62);
+              --edge: rgba(255,255,255,.9); --edge-low: rgba(14,19,48,.06); }
+          }
+          * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+          html, body { height: 100%; margin: 0; }
+          body { background: var(--bg); color: var(--text); font: 16px/1.45 -apple-system, "SF Pro Text", system-ui, "Segoe UI", Roboto, sans-serif;
+            display: flex; flex-direction: column; overflow: hidden; }
+
+          /* Lebendiger Hintergrund – damit das Glas etwas zum Brechen hat */
+          .bg { position: fixed; inset: 0; z-index: -1; overflow: hidden; }
+          .bg i { position: absolute; width: 60vmax; height: 60vmax; border-radius: 50%; filter: blur(60px); opacity: .55; animation: float 22s ease-in-out infinite alternate; }
+          .b1 { background: radial-gradient(circle, #5b7cff, transparent 65%); top: -20vmax; left: -15vmax; }
+          .b2 { background: radial-gradient(circle, #ff6fb1, transparent 65%); bottom: -25vmax; right: -20vmax; animation-delay: -6s !important; }
+          .b3 { background: radial-gradient(circle, #31e0c2, transparent 65%); top: 30%; left: 40%; width: 40vmax !important; height: 40vmax !important; animation-delay: -12s !important; }
+          .b4 { background: radial-gradient(circle, #ffb35c, transparent 65%); top: 55%; left: -10vmax; width: 35vmax !important; height: 35vmax !important; animation-delay: -3s !important; }
+          @keyframes float { to { transform: translate(8vmax, -6vmax) scale(1.15) rotate(20deg); } }
+
+          /* Liquid Glass */
+          .glass { position: relative; background: linear-gradient(135deg, var(--glass-strong), var(--glass));
+            -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur);
+            border: 1px solid var(--edge-low); border-radius: var(--r);
+            box-shadow: inset 0 1px 0 var(--edge), inset 0 -1px 0 rgba(255,255,255,.05), inset 0 0 22px rgba(255,255,255,.06), 0 10px 40px rgba(0,0,0,.25); }
+          .glass::before { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+            background: radial-gradient(120% 60% at 10% 0%, rgba(255,255,255,.35), transparent 40%), radial-gradient(80% 50% at 100% 100%, rgba(255,255,255,.12), transparent 50%);
+            mix-blend-mode: overlay; }
+
+          .top { margin: max(12px, env(safe-area-inset-top)) 16px 0; padding: 10px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; border-radius: 999px; }
+          .logo { display: flex; align-items: center; gap: 10px; font-size: 17px; letter-spacing: .2px; }
+          .dot { width: 14px; height: 14px; border-radius: 50%; background: conic-gradient(from 0deg, var(--accent), var(--accent2), #31e0c2, var(--accent)); box-shadow: 0 0 14px var(--accent); }
+          .status { font-size: 12.5px; color: var(--muted); text-align: right; }
+
+          #chat { flex: 1; overflow-y: auto; padding: 16px 16px 8px; display: flex; flex-direction: column; gap: 14px; scroll-behavior: smooth; }
+          .msg { display: flex; max-width: 100%; animation: pop .35s cubic-bezier(.2,.9,.3,1.3); }
+          .msg.user { justify-content: flex-end; }
+          .bubble { padding: 12px 16px; max-width: min(640px, 92%); }
+          .msg.user .bubble { background: linear-gradient(135deg, rgba(138,180,255,.55), rgba(199,155,255,.45)); border-bottom-right-radius: 8px; }
+          .msg.ai .bubble { border-bottom-left-radius: 8px; width: min(640px, 92%); }
+          @keyframes pop { from { opacity: 0; transform: translateY(10px) scale(.97); } }
+
+          .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+          .chip { font: inherit; font-size: 13.5px; color: var(--text); padding: 6px 12px; border-radius: 999px; cursor: pointer;
+            background: var(--glass); border: 1px solid var(--edge-low); box-shadow: inset 0 1px 0 var(--edge); }
+          .chip:active { transform: scale(.96); }
+
+          .meta { font-size: 12.5px; color: var(--muted); margin-bottom: 8px; display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+          .live { display: inline-flex; align-items: center; gap: 6px; }
+          .live::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #ff5c7a; box-shadow: 0 0 8px #ff5c7a; animation: blink 1s infinite; }
+          .done .live::before { background: #31e0c2; box-shadow: none; animation: none; }
+          @keyframes blink { 50% { opacity: .3; } }
+          .imgs { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; }
+          .imgs img { width: 100%; aspect-ratio: var(--ar, 1); object-fit: cover; border-radius: 14px; display: block; cursor: zoom-in;
+            background: repeating-conic-gradient(rgba(255,255,255,.08) 0 25%, transparent 0 50%) 0 0/16px 16px;
+            box-shadow: inset 0 0 0 1px var(--edge-low); animation: pop .3s ease-out; }
+
+          .composer-wrap { padding: 8px 16px max(14px, env(safe-area-inset-bottom)); }
+          .composer { display: flex; align-items: flex-end; gap: 8px; padding: 8px; border-radius: 30px; max-width: 760px; margin: 0 auto; }
+          .composer textarea { flex: 1; min-width: 0; resize: none; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; padding: 10px 4px; max-height: 140px; }
+          .composer textarea::placeholder { color: var(--muted); }
+          .icon { flex: none; width: 42px; height: 42px; border-radius: 50%; border: 0; display: grid; place-items: center; cursor: pointer; color: var(--text);
+            background: var(--glass); box-shadow: inset 0 1px 0 var(--edge); transition: transform .15s; }
+          .icon:active { transform: scale(.92); }
+          .icon svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+          .send { background: linear-gradient(135deg, var(--accent), var(--accent2)); color: #0b0f1e; }
+          .send .i-stop { display: none; fill: currentColor; stroke: none; }
+          .running .send .i-send { display: none; } .running .send .i-stop { display: block; }
+
+          .sheet-bg { position: fixed; inset: 0; background: rgba(0,0,0,.25); opacity: 0; pointer-events: none; transition: opacity .3s; }
+          .sheet { position: fixed; left: 50%; bottom: 0; width: min(560px, 100%); max-height: 82vh; overflow-y: auto; transform: translate(-50%, 105%);
+            transition: transform .45s cubic-bezier(.2,.9,.3,1.05); border-radius: 30px 30px 0 0; padding: 10px 20px max(20px, env(safe-area-inset-bottom)); z-index: 5; }
+          .open .sheet { transform: translate(-50%, 0); } .open .sheet-bg { opacity: 1; pointer-events: auto; }
+          .grab { width: 40px; height: 5px; border-radius: 3px; background: var(--muted); margin: 0 auto 8px; opacity: .6; }
+          .sheet h2 { margin: 4px 0 14px; font-size: 18px; }
+          .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 14px; }
+          .grid label { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--muted); position: relative; }
+          .grid output { position: absolute; right: 0; top: 0; color: var(--text); }
+          .grid select, .grid input[type=number] { font: inherit; font-size: 14px; color: var(--text); background: var(--glass); border: 1px solid var(--edge-low);
+            border-radius: 14px; padding: 9px 10px; outline: 0; box-shadow: inset 0 1px 0 var(--edge); width: 100%; }
+          .grid select option { color: #111; }
+          input[type=range] { width: 100%; accent-color: var(--accent); }
+          .switch { grid-column: 1 / -1; flex-direction: row !important; align-items: center; gap: 10px !important; color: var(--text) !important; font-size: 14px !important; }
+          .switch input { display: none; }
+          .switch span { width: 46px; height: 28px; border-radius: 999px; background: var(--glass-strong); position: relative; box-shadow: inset 0 1px 0 var(--edge); transition: background .2s; flex: none; }
+          .switch span::after { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; transition: transform .25s; box-shadow: 0 2px 6px rgba(0,0,0,.3); }
+          .switch input:checked + span { background: linear-gradient(135deg, var(--accent), var(--accent2)); }
+          .switch input:checked + span::after { transform: translateX(18px); }
+          .note { font-size: 12px; color: var(--muted); margin: 14px 0 0; }
+
+          .lightbox { position: fixed; inset: 0; z-index: 9; display: none; place-items: center; background: rgba(5,8,20,.6); -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); padding: 16px; }
+          .lightbox.show { display: grid; }
+          .lightbox img { max-width: 100%; max-height: 78vh; border-radius: 22px; image-rendering: auto; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
+          .lb-bar { position: absolute; bottom: max(20px, env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); display: flex; gap: 14px; align-items: center; padding: 8px 8px 8px 16px; border-radius: 999px; font-size: 13px; white-space: nowrap; }
+          .lb-bar a { color: #0b0f1e; text-decoration: none; background: linear-gradient(135deg, var(--accent), var(--accent2)); padding: 8px 14px; border-radius: 999px; font-weight: 600; }
+
+          @media (max-width: 420px) { .grid { grid-template-columns: 1fr; } .status { max-width: 55%; } }
+          @media (prefers-reduced-motion: reduce) { .bg i, .msg, .imgs img { animation: none; } }
+          GLASBILD_EOF
+          cat > www/engine.js <<'GLASBILD_EOF'
+          // GlasBild-Engine: fuehrt den selbst trainierten Generator komplett lokal aus (kein Server, kein API-Key).
+          // Layout intern: HWC (Hoehe, Breite, Kanal) fuer zusammenhaengende innere Schleifen.
+          (function (root) {
+            function Engine(meta, buf) {
+              const all = new Float32Array(buf);
+              const T = {};
+              for (const t of meta.tensors) {
+                const n = t.shape.reduce((a, b) => a * b, 1);
+                T[t.name] = { d: all.subarray(t.offset, t.offset + n), s: t.shape };
+              }
+              this.meta = meta; this.zdim = meta.zdim; this.nc = meta.classes.length;
+              const C0 = meta.width * 4;
+              // FC: Ausgabe-Feature f = c*16 + p  ->  HWC-Index p*C0 + c
+              const fw = T["fc.w"], fin = fw.s[1], fout = fw.s[0];
+              this.fcW = fw.d; this.fcB = T["fc.b"].d; this.fin = fin; this.fout = fout; this.C0 = C0;
+              this.fcMap = new Int32Array(fout);
+              for (let c = 0; c < C0; c++) for (let p = 0; p < 16; p++) this.fcMap[c * 16 + p] = p * C0 + c;
+              // ConvTranspose: Gewicht (Cin, Cout, 4, 4) -> [Cin][ky][kx][Cout]
+              this.ups = [1, 2, 3].map(k => {
+                const w = T[`up${k}.w`], [ci, co] = w.s, r = new Float32Array(w.d.length);
+                for (let i = 0; i < ci; i++) for (let o = 0; o < co; o++) for (let ky = 0; ky < 4; ky++) for (let kx = 0; kx < 4; kx++)
+                  r[((i * 4 + ky) * 4 + kx) * co + o] = w.d[((i * co + o) * 4 + ky) * 4 + kx];
+                return { w: r, b: T[`up${k}.b`].d, ci, co };
+              });
+              // Conv3x3: Gewicht (Cout, Cin, 3, 3) -> [ky][kx][Cin][Cout]
+              const ow = T["out.w"], [oc, oci] = ow.s, r = new Float32Array(ow.d.length);
+              for (let o = 0; o < oc; o++) for (let i = 0; i < oci; i++) for (let ky = 0; ky < 3; ky++) for (let kx = 0; kx < 3; kx++)
+                r[((ky * 3 + kx) * oci + i) * oc + o] = ow.d[((o * oci + i) * 3 + ky) * 3 + kx];
+              this.out = { w: r, b: T["out.b"].d, ci: oci, co: oc };
+            }
+
+            Engine.prototype.convT = function (x, H, L, relu) {
+              const { w, b, ci, co } = L, H2 = H * 2, y = new Float32Array(H2 * H2 * co);
+              for (let p = 0; p < H2 * H2; p++) y.set(b, p * co);
+              for (let iy = 0; iy < H; iy++) for (let ix = 0; ix < H; ix++) {
+                const xb = (iy * H + ix) * ci;
+                for (let ky = 0; ky < 4; ky++) {
+                  const oy = iy * 2 - 1 + ky; if (oy < 0 || oy >= H2) continue;
+                  for (let kx = 0; kx < 4; kx++) {
+                    const ox = ix * 2 - 1 + kx; if (ox < 0 || ox >= H2) continue;
+                    const yb = (oy * H2 + ox) * co, kk = (ky * 4 + kx) * co;
+                    for (let i = 0; i < ci; i++) {
+                      const v = x[xb + i]; if (v === 0) continue;
+                      const wb = i * 16 * co + kk;
+                      for (let o = 0; o < co; o++) y[yb + o] += v * w[wb + o];
+                    }
+                  }
+                }
+              }
+              if (relu) for (let i = 0; i < y.length; i++) if (y[i] < 0) y[i] = 0;
+              return y;
+            };
+
+            Engine.prototype.conv3 = function (x, H, L) {
+              const { w, b, ci, co } = L, y = new Float32Array(H * H * co);
+              for (let oy = 0; oy < H; oy++) for (let ox = 0; ox < H; ox++) {
+                const yb = (oy * H + ox) * co;
+                for (let o = 0; o < co; o++) y[yb + o] = b[o];
+                for (let ky = 0; ky < 3; ky++) {
+                  const iy = oy + ky - 1; if (iy < 0 || iy >= H) continue;
+                  for (let kx = 0; kx < 3; kx++) {
+                    const ix = ox + kx - 1; if (ix < 0 || ix >= H) continue;
+                    const xb = (iy * H + ix) * ci, kb = (ky * 3 + kx) * ci;
+                    for (let i = 0; i < ci; i++) {
+                      const v = x[xb + i]; if (v === 0) continue;
+                      const wb = (kb + i) * co;
+                      for (let o = 0; o < co; o++) y[yb + o] += v * w[wb + o];
+                    }
+                  }
+                }
+              }
+              return y;
+            };
+
+            // z: Float32Array(zdim), label: Klasse -> Float32Array(32*32*3) in [-1, 1], HWC
+            Engine.prototype.generate = function (z, label) {
+              const inp = new Float32Array(this.fin); inp.set(z); inp[this.zdim + label] = 1;
+              const h = new Float32Array(this.fout), W = this.fcW, B = this.fcB, fin = this.fin;
+              for (let j = 0; j < this.fout; j++) {
+                let s = B[j]; const wb = j * fin;
+                for (let i = 0; i < fin; i++) s += W[wb + i] * inp[i];
+                h[this.fcMap[j]] = s > 0 ? s : 0;
+              }
+              let x = h, H = 4;
+              for (const L of this.ups) { x = this.convT(x, H, L, true); H *= 2; }
+              x = this.conv3(x, H, this.out);
+              for (let i = 0; i < x.length; i++) x[i] = Math.tanh(x[i]);
+              return x;
+            };
+
+            // Deterministischer Zufall (Seed) + abgeschnittene Normalverteilung ("Truncation Trick")
+            function rng(seed) {
+              let a = seed >>> 0;
+              return function () { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1);
+                t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+            }
+            function truncNormal(r, n, trunc) {
+              const z = new Float32Array(n);
+              for (let i = 0; i < n; i++) {
+                let v;
+                do { v = Math.sqrt(-2 * Math.log(r() + 1e-12)) * Math.cos(2 * Math.PI * r()); } while (Math.abs(v) > trunc);
+                z[i] = v;
+              }
+              return z;
+            }
+            Engine.rng = rng; Engine.truncNormal = truncNormal;
+            root.GlasEngine = Engine;
+            if (typeof module !== "undefined") module.exports = Engine;
+          })(typeof self !== "undefined" ? self : globalThis);
+          GLASBILD_EOF
+          cat > www/worker.js <<'GLASBILD_EOF'
+          importScripts("engine.js");
+          let eng = null;
+          self.onmessage = async (e) => {
+            const m = e.data;
+            if (m.type === "load") {
+              try {
+                const meta = await (await fetch("model/model.json")).json();
+                const buf = await (await fetch("model/model.bin")).arrayBuffer();
+                eng = new GlasEngine(meta, buf);
+                const t = performance.now(); for (let i = 0; i < 5; i++) eng.generate(new Float32Array(meta.zdim), 0);
+                self.postMessage({ type: "ready", meta: { ...meta, test: undefined }, ms: (performance.now() - t) / 5 });
+              } catch (err) { self.postMessage({ type: "error", error: String(err) }); }
+            } else if (m.type === "gen") {
+              const r = GlasEngine.rng(m.seed);
+              const z = GlasEngine.truncNormal(r, eng.zdim, m.trunc);
+              const x = eng.generate(z, m.label);
+              const px = new Uint8ClampedArray(32 * 32 * 4);
+              for (let p = 0; p < 1024; p++) {
+                px[p * 4] = (x[p * 3] + 1) * 127.5; px[p * 4 + 1] = (x[p * 3 + 1] + 1) * 127.5;
+                px[p * 4 + 2] = (x[p * 3 + 2] + 1) * 127.5; px[p * 4 + 3] = 255;
+              }
+              self.postMessage({ type: "img", id: m.id, px, label: m.label, seed: m.seed }, [px.buffer]);
+            }
+          };
+          GLASBILD_EOF
+          cat > www/app.js <<'GLASBILD_EOF'
+          "use strict";
+          const $ = (s) => document.querySelector(s);
+          const chat = $("#chat"), form = $("#form"), promptEl = $("#prompt"), statusEl = $("#status");
+
+          // ---------- Text -> Motiv (das Modell kennt die 10 Klassen seiner Trainingsfotos) ----------
+          const VOCAB = [
+            ["Flugzeug", ["flugzeug", "flieger", "jet", "airplane", "plane", "aircraft", "jumbo"]],
+            ["Auto", ["auto", "wagen", "car", "pkw", "sportwagen", "fahrzeug", "limousine"]],
+            ["Vogel", ["vogel", "vögel", "vogel", "bird", "spatz", "adler", "papagei", "möwe", "taube", "strauß"]],
+            ["Katze", ["katze", "kater", "kätzchen", "cat", "kitten", "mieze"]],
+            ["Hirsch", ["hirsch", "reh", "deer", "elch", "rentier"]],
+            ["Hund", ["hund", "welpe", "dog", "puppy", "hündchen", "dackel", "schäferhund"]],
+            ["Frosch", ["frosch", "frösche", "kröte", "frog", "toad", "lurch"]],
+            ["Pferd", ["pferd", "pony", "horse", "fohlen", "hengst", "stute", "gaul"]],
+            ["Schiff", ["schiff", "boot", "ship", "boat", "dampfer", "jacht", "yacht", "fähre", "segelboot"]],
+            ["Lastwagen", ["lkw", "laster", "truck", "lastwagen", "lastkraftwagen", "sattelzug", "feuerwehr"]],
+          ];
+          function parsePrompt(text) {
+            const words = text.toLowerCase().normalize("NFC").split(/[^a-zäöüß0-9]+/).filter(Boolean);
+            const found = new Set();
+            for (const w of words) {
+              const strong = [], weak = [];
+              VOCAB.forEach(([, stems], k) => {
+                if (stems.some(s => w === s || (w.startsWith(s) && w.length <= s.length + 3))) strong.push(k);
+                else if (stems.some(s => w.length > s.length + 2 && w.endsWith(s))) weak.push(k);   // z. B. "Schäferhund"
+              });
+              (strong.length ? strong : weak).forEach(k => found.add(k));
+            }
+            return [...found];
+          }
+
+          // ---------- Parameter ----------
+          const P = {};
+          ["n", "size", "quality", "style", "background", "format", "compression", "seed", "trunc", "rate", "auto"].forEach(id => {
+            const el = $("#" + id);
+            const read = () => {
+              P[id] = el.type === "checkbox" ? el.checked : el.type === "range" ? +el.value : el.value;
+              const o = el.parentElement.querySelector("output"); if (o) o.textContent = el.value;
+            };
+            el.addEventListener("input", read); read();
+          });
+          const sheetOpen = (v) => document.body.classList.toggle("open", v);
+          $("#optBtn").onclick = () => sheetOpen(true);
+          $("#sheetBg").onclick = () => sheetOpen(false);
+
+          // ---------- Modell ----------
+          const worker = new Worker("worker.js");
+          let meta = null, msPerImg = 0, pending = new Map(), nextId = 1;
+          worker.onmessage = (e) => {
+            const m = e.data;
+            if (m.type === "ready") {
+              meta = m.meta; msPerImg = m.ms;
+              const mio = (meta.params / 1e6).toLocaleString("de-DE", { maximumFractionDigits: 2 });
+              statusEl.textContent = `Lokal · ${mio} Mio. Parameter · ~${Math.round(1000 / msPerImg)} Bilder/s`;
+              $("#modelInfo").textContent = `${meta.name}: von 0 trainiert auf echten Fotos (${meta.steps.toLocaleString("de-DE")} Trainingsschritte), ` +
+                `${meta.params.toLocaleString("de-DE")} Parameter, native Auflösung ${meta.size}×${meta.size}, hochskaliert auf die gewählte Größe. Kein Internet, kein API-Key.`;
+            } else if (m.type === "error") {
+              statusEl.textContent = "Modell fehlt: " + m.error;
+            } else if (m.type === "img") {
+              const cb = pending.get(m.id); pending.delete(m.id); if (cb) cb(m);
+            }
+          };
+          worker.postMessage({ type: "load" });
+
+          // ---------- Chips ----------
+          ["ein Hund", "eine Katze", "Schiffe auf dem Meer", "ein Pferd", "ein rotes Auto", "Flugzeuge"].forEach(t => {
+            const b = document.createElement("button"); b.className = "chip"; b.type = "button"; b.textContent = t;
+            b.onclick = () => { promptEl.value = t; form.requestSubmit(); };
+            $("#chips").appendChild(b);
+          });
+
+          // ---------- Bild-Nachbearbeitung (size, style, background, format, compression) ----------
+          const small = document.createElement("canvas"); small.width = small.height = 32;
+          const sctx = small.getContext("2d", { willReadFrequently: true });
+          function render(px) {
+            const img = new ImageData(px, 32, 32);
+            if (P.background === "transparent") {
+              // Randfarbe schaetzen und weich ausblenden
+              const d = img.data, edge = [0, 0, 0]; let c = 0;
+              for (let i = 0; i < 32; i++) for (const p of [i, 31 * 32 + i, i * 32, i * 32 + 31]) { edge[0] += d[p * 4]; edge[1] += d[p * 4 + 1]; edge[2] += d[p * 4 + 2]; c++; }
+              edge.forEach((v, k) => edge[k] = v / c);
+              for (let p = 0; p < 1024; p++) {
+                const dist = Math.hypot(d[p * 4] - edge[0], d[p * 4 + 1] - edge[1], d[p * 4 + 2] - edge[2]);
+                d[p * 4 + 3] = Math.max(0, Math.min(255, (dist - 25) * 6));
+              }
+            }
+            sctx.putImageData(img, 0, 0);
+            const [W, H] = P.size.split("x").map(Number);
+            const out = document.createElement("canvas"); out.width = W; out.height = H;
+            const ctx = out.getContext("2d");
+            ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = P.quality === "low" ? "low" : "high";
+            const fmt = P.format === "jpeg" && P.background === "transparent" ? "png" : P.format;
+            if (fmt === "jpeg" || P.background === "opaque") { ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, W, H); }
+            ctx.filter = P.style === "vivid" ? "saturate(1.35) contrast(1.08)" : "none";
+            const s = Math.max(W, H) / 32, dw = 32 * s, dh = 32 * s;      // "cover": Seitenverhaeltnis per Zuschnitt
+            ctx.drawImage(small, (W - dw) / 2, (H - dh) / 2, dw, dh);
+            return new Promise(res => out.toBlob(b => res(b), "image/" + fmt, P.compression / 100));
+          }
+
+          // ---------- Erzeugungs-Schleife ----------
+          let job = null;
+          function truncFor() {
+            const t = P.trunc;
+            return P.quality === "low" ? t * 1.6 : P.quality === "high" ? Math.min(t, 0.7) : P.quality === "medium" ? t : Math.min(t, 1.2);
+          }
+          function gen(label, seed) {
+            return new Promise(res => { const id = nextId++; pending.set(id, res);
+              worker.postMessage({ type: "gen", id, label, seed, trunc: truncFor() }); });
+          }
+          function addMsg(cls, html) {
+            const m = document.createElement("div"); m.className = "msg " + cls;
+            m.innerHTML = `<div class="glass bubble">${html}</div>`; chat.appendChild(m);
+            chat.scrollTop = chat.scrollHeight; return m;
+          }
+          const esc = (s) => s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+          async function start(text) {
+            if (!meta) { addMsg("ai", "Das Modell lädt noch – einen Moment."); return; }
+            addMsg("user", esc(text));
+            const labels = parsePrompt(text);
+            const unknown = labels.length === 0;
+            const names = labels.map(k => VOCAB[k][0]).join(", ");
+            const auto = P.auto, total = auto ? Infinity : P.n;
+            const m = addMsg("ai", `<div class="meta"><span class="live">${unknown ? "Freies Motiv" : names}</span><span class="cnt">0 Bilder</span></div>
+              ${unknown ? '<div class="meta">Dieses Motiv kenne ich noch nicht – ich kann Flugzeuge, Autos, Vögel, Katzen, Hirsche, Hunde, Frösche, Pferde, Schiffe und Lastwagen. Ich zeige dir eine Mischung.</div>' : ""}
+              <div class="imgs"></div>`);
+            const grid = m.querySelector(".imgs"), cnt = m.querySelector(".cnt"), bubble = m.querySelector(".bubble");
+            const [W, H] = P.size.split("x").map(Number); grid.style.setProperty("--ar", W / H);
+            const baseSeed = P.seed !== "" ? (+P.seed >>> 0) : (Math.random() * 2 ** 32) >>> 0;
+            const my = job = { stop: false }; document.body.classList.add("running");
+            let made = 0, inflight = 0; const t0 = performance.now(), times = [];
+            await new Promise(done => {
+              const tick = () => {
+                if (my.stop || made + inflight >= total) { if (inflight === 0) return done(); return setTimeout(tick, 30); }
+                if (inflight < 3) {
+                  const i = made + inflight; inflight++;
+                  const label = unknown ? Math.floor(Math.random() * meta.classes.length) : labels[i % labels.length];
+                  const seed = (baseSeed + i * 7919) >>> 0;
+                  gen(label, seed).then(r => render(r.px).then(blob => {
+                    inflight--; made++;
+                    const url = URL.createObjectURL(blob), im = new Image();
+                    im.src = url; im.alt = VOCAB[r.label][0]; im.dataset.info = `${VOCAB[r.label][0]} · Seed ${r.seed} · ${P.size} · ${blob.type.split("/")[1]}`;
+                    grid.prepend(im);
+                    while (grid.children.length > 120) { const old = grid.lastElementChild; URL.revokeObjectURL(old.src); old.remove(); }
+                    const now = performance.now(); times.push(now); while (times.length && now - times[0] > 1000) times.shift();
+                    cnt.textContent = `${made} Bilder · ${times.length}/s`;
+                    if (made <= 12) chat.scrollTop = chat.scrollHeight;
+                  }));
+                }
+                setTimeout(tick, 1000 / P.rate);
+              };
+              tick();
+            });
+            bubble.classList.add("done");
+            const secs = ((performance.now() - t0) / 1000).toFixed(1);
+            cnt.textContent = `${made} Bilder in ${secs} s`;
+            if (job === my) { job = null; document.body.classList.remove("running"); }
+          }
+
+          form.addEventListener("submit", (e) => {
+            e.preventDefault();
+            if (job) { job.stop = true; return; }
+            const t = promptEl.value.trim(); if (!t) return;
+            promptEl.value = ""; promptEl.style.height = "";
+            start(t);
+          });
+          promptEl.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); } });
+          promptEl.addEventListener("input", () => { promptEl.style.height = "auto"; promptEl.style.height = Math.min(promptEl.scrollHeight, 140) + "px"; });
+
+          // ---------- Lightbox ----------
+          chat.addEventListener("click", (e) => {
+            if (e.target.tagName !== "IMG") return;
+            $("#lbImg").src = e.target.src; $("#lbInfo").textContent = e.target.dataset.info;
+            $("#lbDl").href = e.target.src; $("#lbDl").download = "glasbild-" + Date.now() + "." + (e.target.dataset.info.split("· ").pop());
+            $("#lightbox").classList.add("show");
+          });
+          $("#lightbox").addEventListener("click", (e) => { if (e.target.id !== "lbDl") $("#lightbox").classList.remove("show"); });
+          GLASBILD_EOF
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: modell
+          path: www/model
+
+      - name: Engine gegen PyTorch-Referenz prüfen
+        run: |
+          cat > check.js <<'GLASBILD_EOF'
+          const fs = require("fs"); const E = require("./www/engine.js");
+          const meta = JSON.parse(fs.readFileSync("www/model/model.json")); const b = fs.readFileSync("www/model/model.bin");
+          const e = new E(meta, b.buffer.slice(b.byteOffset, b.byteOffset + b.length));
+          const o = e.generate(Float32Array.from(meta.test.z), meta.test.label);
+          let d = 0; for (let i = 0; i < 48; i++) d = Math.max(d, Math.abs(o[i] - meta.test.out[i]));
+          console.log("max. Abweichung JS vs. PyTorch:", d); if (d > 1e-3) process.exit(1);
+          GLASBILD_EOF
+          node check.js
+
+      - name: Android-Projekt erzeugen (Capacitor)
+        run: |
+          cat > package.json <<'GLASBILD_EOF'
+          { "name": "glasbild", "version": "1.0.0", "private": true }
+          GLASBILD_EOF
+          cat > capacitor.config.json <<'GLASBILD_EOF'
+          { "appId": "de.glasbild.app", "appName": "GlasBild", "webDir": "www",
+            "android": { "backgroundColor": "#0b0f1e" } }
+          GLASBILD_EOF
+          npm install @capacitor/core@6.2.0 @capacitor/cli@6.2.0 @capacitor/android@6.2.0
+          npx cap add android
+          npx cap sync android
+
+      - name: APK bauen
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk ../GlasBild.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GlasBild-APK
+          path: GlasBild.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GlasBild-Web
+          path: www/

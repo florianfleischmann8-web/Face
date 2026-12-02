@@ -1,1338 +1,24 @@
 # =====================================================================
-#  GlasBild v3 – eigenes Bild-KI-Modell, von 0 auf GitHub trainiert
+#  GlasMensch – eigenes Bild-KI-Modell nur für Menschen, das DIREKT AUF
+#  DEM HANDY von 0 lernt (128x128, Grafikchip via TensorFlow.js)
 #  Ablage im Repo: .github/workflows/build.yml
-#  124 Motive: CIFAR-10 + CIFAR-100 (Tiere, Fahrzeuge, Pflanzen, Dinge,
-#  Landschaften) + FairFace (Gesichter, ausgewogen nach Herkunft/Geschlecht)
-#  Ablauf: Daten (einmal, dann Cache) -> 4 Trainings-Etappen à ~5,5 h
-#  -> App. Jeder neue Lauf trainiert beim letzten Stand weiter.
-#  Kein Server, kein API-Key – die App rechnet alles auf dem Handy.
+#  GitHub baut nur die App. Das Training startest du in der App:
+#  Sie lädt laufend Fotos (FairFace, CelebA, Wikimedia Commons) und lernt,
+#  bis du Stopp drückst. Kein Server, kein API-Key.
 # =====================================================================
-name: GlasBild bauen
+name: GlasMensch bauen
 
 on:
   push:
     branches: [main, master]
   workflow_dispatch:
-    inputs:
-      etappen:
-        description: "Anzahl Trainings-Etappen (je ~5,5 h)"
-        type: choice
-        options: ["1", "2", "3", "4"]
-        default: "4"
-      minuten:
-        description: "Trainingsminuten pro Etappe (max. 330)"
-        default: "320"
-      breite:
-        description: "Modellbreite: 64 ≈ 1,8 Mio. | 96 ≈ 3,3 Mio. | 128 ≈ 5,6 Mio. Parameter (gilt nur bei Neustart)"
-        type: choice
-        options: ["64", "96", "128"]
-        default: "96"
-      neu_starten:
-        description: "Bei 0 anfangen statt weitertrainieren"
-        type: boolean
-        default: false
 
 permissions:
   contents: read
-  actions: read
-
-concurrency:
-  group: glasbild-training
-  cancel-in-progress: false
 
 jobs:
-  daten:
-    name: Echte Fotos herunterladen
-    runs-on: ubuntu-latest
-    steps:
-      - name: Cache prüfen
-        id: cache
-        uses: actions/cache@v4
-        with:
-          path: daten/data.npz
-          key: glasbild-daten-v3-32
-      - uses: actions/setup-python@v5
-        if: steps.cache.outputs.cache-hit != 'true'
-        with:
-          python-version: "3.11"
-      - name: Daten vorbereiten
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: |
-          pip install numpy pillow pyarrow huggingface_hub
-          cat > prep.py <<'GLASBILD_EOF'
-          # GlasBild v3 – Trainingsdaten vorbereiten: echte Fotos aus CIFAR-10, CIFAR-100 und FairFace (Gesichter).
-          # Ergebnis: daten/data.npz mit x (uint8 [N,R,R,3]), y (Motiv-Nummer) und meta (Motivnamen + Suchwoerter).
-          import io, json, os, pickle, sys, tarfile, time, urllib.request
-          import numpy as np
-          from PIL import Image
-
-          RES = int(os.environ.get("RES", "32"))
-          os.makedirs("daten", exist_ok=True)
-          T0 = time.time()
-          log = lambda m: print(f"[{time.time() - T0:5.0f}s] {m}", flush=True)
-
-          # Deutsche Namen + Suchwoerter (Stamm-Woerter; Endungen wie -e, -en, -s werden in der App erkannt)
-          DE = {
-           "airplane": ("Flugzeug", "flugzeug flieger jet airplane plane düsenjet"), "automobile": ("Auto", "auto pkw car wagen sportwagen limousine"),
-           "bird": ("Vogel", "vogel vögel bird spatz amsel"), "cat": ("Katze", "katze kater kätzchen cat mieze"), "deer": ("Hirsch", "hirsch reh deer"),
-           "dog": ("Hund", "hund welpe dog puppy dackel hündchen"), "frog": ("Frosch", "frosch frösche frog"), "horse": ("Pferd", "pferd pony horse fohlen"),
-           "ship": ("Schiff", "schiff ship dampfer frachter"), "truck": ("Lastwagen", "lkw laster truck lastwagen"),
-           "apple": ("Apfel", "apfel äpfel apple"), "aquarium_fish": ("Zierfisch", "zierfisch aquarium goldfisch"), "baby": ("Baby", "baby säugling"),
-           "bear": ("Bär", "bär bären bear"), "beaver": ("Biber", "biber beaver"), "bed": ("Bett", "bett bed"), "bee": ("Biene", "biene bee hummel"),
-           "beetle": ("Käfer", "käfer beetle"), "bicycle": ("Fahrrad", "fahrrad bicycle bike velo"), "bottle": ("Flasche", "flasche bottle"),
-           "bowl": ("Schüssel", "schüssel schale bowl"), "boy": ("Junge", "junge jungen boy bub"), "bridge": ("Brücke", "brücke bridge"),
-           "bus": ("Bus", "bus busse"), "butterfly": ("Schmetterling", "schmetterling falter butterfly"), "camel": ("Kamel", "kamel camel dromedar"),
-           "can": ("Dose", "dose büchse can"), "castle": ("Burg", "burg schloss castle festung"), "caterpillar": ("Raupe", "raupe caterpillar"),
-           "cattle": ("Rind", "rind kuh kühe stier rinder cattle cow"), "chair": ("Stuhl", "stuhl stühle chair"), "chimpanzee": ("Schimpanse", "schimpanse affe chimpanzee"),
-           "clock": ("Uhr", "uhr wanduhr clock"), "cloud": ("Wolke", "wolke wolken cloud himmel"), "cockroach": ("Kakerlake", "kakerlake schabe cockroach"),
-           "couch": ("Sofa", "sofa couch"), "crab": ("Krabbe", "krabbe krebs crab"), "crocodile": ("Krokodil", "krokodil crocodile alligator"),
-           "cup": ("Tasse", "tasse becher cup"), "dinosaur": ("Dinosaurier", "dinosaurier dino dinosaur"), "dolphin": ("Delfin", "delfin delphin dolphin"),
-           "elephant": ("Elefant", "elefant elephant"), "flatfish": ("Plattfisch", "plattfisch scholle flunder flatfish"), "forest": ("Wald", "wald forest"),
-           "fox": ("Fuchs", "fuchs füchse fox"), "girl": ("Mädchen", "mädchen girl"), "hamster": ("Hamster", "hamster"), "house": ("Haus", "haus häuser house"),
-           "kangaroo": ("Känguru", "känguru kangaroo"), "keyboard": ("Tastatur", "tastatur keyboard"), "lamp": ("Lampe", "lampe leuchte lamp"),
-           "lawn_mower": ("Rasenmäher", "rasenmäher lawnmower"), "leopard": ("Leopard", "leopard gepard"), "lion": ("Löwe", "löwe lion"),
-           "lizard": ("Eidechse", "eidechse echse lizard"), "lobster": ("Hummer", "hummer lobster"), "man": ("Mann (ganze Person)", "mannganz"),
-           "maple_tree": ("Ahorn", "ahorn maple"), "motorcycle": ("Motorrad", "motorrad motorcycle"), "mountain": ("Berg", "berg berge gebirge mountain"),
-           "mouse": ("Maus", "maus mäuse mouse"), "mushroom": ("Pilz", "pilz pilze mushroom"), "oak_tree": ("Eiche", "eiche oak"), "orange": ("Orange", "orange apfelsine"),
-           "orchid": ("Orchidee", "orchidee orchid"), "otter": ("Otter", "otter"), "palm_tree": ("Palme", "palme palm"), "pear": ("Birne", "birne pear"),
-           "pickup_truck": ("Pick-up", "pickup geländewagen"), "pine_tree": ("Kiefer", "kiefer tanne pine nadelbaum"), "plain": ("Ebene", "ebene feld wiese landschaft plain"),
-           "plate": ("Teller", "teller plate"), "poppy": ("Mohnblume", "mohn mohnblume poppy"), "porcupine": ("Stachelschwein", "stachelschwein igel porcupine"),
-           "possum": ("Opossum", "opossum possum"), "rabbit": ("Hase", "hase kaninchen rabbit"), "raccoon": ("Waschbär", "waschbär raccoon"),
-           "ray": ("Rochen", "rochen ray"), "road": ("Straße", "straße road weg"), "rocket": ("Rakete", "rakete rocket"), "rose": ("Rose", "rose rosen"),
-           "sea": ("Meer", "meer see ozean sea"), "seal": ("Robbe", "robbe seehund seal"), "shark": ("Hai", "hai haifisch shark"),
-           "shrew": ("Spitzmaus", "spitzmaus shrew"), "skunk": ("Stinktier", "stinktier skunk"), "skyscraper": ("Wolkenkratzer", "wolkenkratzer hochhaus skyscraper"),
-           "snail": ("Schnecke", "schnecke snail"), "snake": ("Schlange", "schlange snake"), "spider": ("Spinne", "spinne spider"),
-           "squirrel": ("Eichhörnchen", "eichhörnchen squirrel"), "streetcar": ("Straßenbahn", "straßenbahn tram streetcar"),
-           "sunflower": ("Sonnenblume", "sonnenblume sunflower"), "sweet_pepper": ("Paprika", "paprika pepper"), "table": ("Tisch", "tisch table"),
-           "tank": ("Panzer", "panzer tank"), "telephone": ("Telefon", "telefon handy telephone phone"), "television": ("Fernseher", "fernseher fernsehen tv television"),
-           "tiger": ("Tiger", "tiger"), "tractor": ("Traktor", "traktor trecker tractor"), "train": ("Zug", "zug eisenbahn lok train"),
-           "trout": ("Forelle", "forelle fisch trout"), "tulip": ("Tulpe", "tulpe tulip"), "turtle": ("Schildkröte", "schildkröte turtle"),
-           "wardrobe": ("Schrank", "schrank kleiderschrank wardrobe"), "whale": ("Wal", "wal walfisch whale"), "willow_tree": ("Weide", "weide trauerweide willow"),
-           "wolf": ("Wolf", "wolf wölfe"), "woman": ("Frau (ganze Person)", "frauganz"), "worm": ("Wurm", "wurm würmer regenwurm worm"),
-          }
-          RACE_DE = {"white": "Weiß", "black": "Schwarz", "east asian": "Ostasiatisch", "southeast asian": "Südostasiatisch",
-                     "indian": "Indisch", "middle eastern": "Nahöstlich", "latino hispanic": "Lateinamerikanisch"}
-
-          def fetch(url, path):
-              if os.path.exists(path): return path
-              for i in range(5):
-                  try:
-                      log(f"Lade {url}"); urllib.request.urlretrieve(url, path); return path
-                  except Exception as e:
-                      log(f"Versuch {i+1} fehlgeschlagen: {e}"); time.sleep(10 * (i + 1))
-              raise RuntimeError("Download fehlgeschlagen: " + url)
-
-          def to_res(arr):                                   # arr uint8 [N,32,32,3]
-              if RES == 32: return arr
-              return np.stack([np.asarray(Image.fromarray(a).resize((RES, RES), Image.BICUBIC)) for a in arr])
-
-          classes, xs, ys = [], [], []
-          def add_class(cid, de, keys, **extra):
-              classes.append({"id": cid, "de": de, "keys": keys.split(), **extra}); return len(classes) - 1
-
-          # ---------------- CIFAR-10 (60.000 Fotos, 10 Motive)
-          p = fetch("https://www.cs.toronto.edu/~kriz/cifar-10-python.tar.gz", "daten/c10.tgz")
-          with tarfile.open(p) as t:
-              names = pickle.load(t.extractfile("cifar-10-batches-py/batches.meta"), encoding="latin1")["label_names"]
-              ids = [add_class(n, *DE[n]) for n in names]
-              for m in t.getmembers():
-                  if "_batch" in m.name:
-                      b = pickle.load(t.extractfile(m), encoding="latin1")
-                      xs.append(to_res(b["data"].reshape(-1, 3, 32, 32).transpose(0, 2, 3, 1)))
-                      ys.append(np.array([ids[l] for l in b["labels"]], np.int16))
-          log(f"CIFAR-10 fertig: {sum(len(a) for a in xs):,} Bilder")
-
-          # ---------------- CIFAR-100 (60.000 Fotos, 100 Motive)
-          p = fetch("https://www.cs.toronto.edu/~kriz/cifar-100-python.tar.gz", "daten/c100.tgz")
-          with tarfile.open(p) as t:
-              names = pickle.load(t.extractfile("cifar-100-python/meta"), encoding="latin1")["fine_label_names"]
-              ids = [add_class(n, *DE.get(n, (n.replace("_", " ").title(), n))) for n in names]
-              for part in ["train", "test"]:
-                  b = pickle.load(t.extractfile(f"cifar-100-python/{part}"), encoding="latin1")
-                  xs.append(to_res(b["data"].reshape(-1, 3, 32, 32).transpose(0, 2, 3, 1)))
-                  ys.append(np.array([ids[l] for l in b["fine_labels"]], np.int16))
-          log(f"CIFAR-100 fertig: {sum(len(a) for a in xs):,} Bilder")
-
-          # ---------------- FairFace (~97.000 Gesichter, ausgewogen nach Herkunft, Geschlecht, Alter; CC BY 4.0)
-          def fairface():
-              from huggingface_hub import HfApi, hf_hub_download
-              import pyarrow.parquet as pq
-              api, repo = HfApi(), "HuggingFaceM4/FairFace"
-              files, rev = [], None
-              for rev in ["main", "refs/convert/parquet"]:
-                  try:
-                      files = [f for f in api.list_repo_files(repo, repo_type="dataset", revision=rev) if f.endswith(".parquet")]
-                  except Exception as e:
-                      log(f"FairFace ({rev}): {e}"); files = []
-                  if files: break
-              if not files: raise RuntimeError("keine Parquet-Dateien gefunden")
-              pick = [f for f in files if "0.25" in f] or [f for f in files if "1.25" not in f] or files
-              log(f"FairFace: {len(pick)} Dateien ({rev})")
-              fx, fy, lab, local = [], [], {}, []
-              for r in RACE_DE:                                   # feste Reihenfolge (wichtig zum Fortsetzen)
-                  for g in ("male", "female"):
-                      lab[(r, g)] = len(local)
-                      local.append({"id": f"face_{r.replace(' ', '_')}_{g}", "de": f"{'Mann' if g == 'male' else 'Frau'} · {RACE_DE[r]}",
-                                    "keys": [], "group": "gesicht", "race": r, "gender": g})
-              for f in pick:
-                  path = hf_hub_download(repo, f, repo_type="dataset", revision=rev, local_dir="daten/ff")
-                  tab = pq.read_table(path)
-                  feats = {}
-                  md = tab.schema.metadata or {}
-                  if b"huggingface" in md:
-                      try: feats = json.loads(md[b"huggingface"])["info"]["features"]
-                      except Exception: feats = {}
-                  def names_of(col):
-                      v = tab.column(col).to_pylist()
-                      if v and isinstance(v[0], str): return v
-                      nm = feats.get(col, {}).get("names")
-                      if not nm: raise RuntimeError(f"Namen fuer Spalte {col} fehlen")
-                      return [nm[i] for i in v]
-                  race, gender = names_of("race"), names_of("gender")
-                  imgs = tab.column("image").to_pylist()
-                  for im, r, g in zip(imgs, race, gender):
-                      r = r.lower().replace("_", " ").strip(); g = g.lower().strip()
-                      if r not in RACE_DE or g not in ("male", "female"): continue
-                      key = (r, g)
-                      pil = Image.open(io.BytesIO(im["bytes"])).convert("RGB")
-                      w, h = pil.size; c = int(min(w, h) * 0.8)            # etwas enger um das Gesicht
-                      pil = pil.crop(((w - c) // 2, (h - c) // 2, (w + c) // 2, (h + c) // 2)).resize((RES, RES), Image.LANCZOS)
-                      fx.append(np.asarray(pil, np.uint8)); fy.append(lab[key])
-                  log(f"FairFace: {len(fx):,} Gesichter")
-              if len(fx) < 1000 and not os.environ.get("ALLOW_SMALL"): raise RuntimeError(f"nur {len(fx)} Gesichter")
-              return np.stack(fx), np.array(fy, np.int16), local
-
-          try:
-              fx, fy, local = fairface()
-              xs.append(fx); ys.append(fy + len(classes)); classes.extend(local)
-          except Exception as e:
-              print(f"::warning::FairFace konnte nicht geladen werden ({e}). Training laeuft ohne Gesichter weiter.", flush=True)
-
-          x = np.concatenate(xs); y = np.concatenate(ys)
-          cnt = np.bincount(y, minlength=len(classes))
-          for c, n in zip(classes, cnt): c["n"] = int(n)
-          np.savez("daten/data.npz", x=x, y=y, meta=json.dumps({"classes": classes, "res": RES}, ensure_ascii=False))
-          log(f"FERTIG: {len(x):,} Bilder, {len(classes)} Motive, {RES}x{RES}, je Motiv {cnt.min():,}–{cnt.max():,} Bilder")
-          GLASBILD_EOF
-          python prep.py
-          rm -f daten/*.tgz; rm -rf daten/ff
-          ls -la daten
-
-  train1:
-    name: "Training Etappe 1"
-    needs: daten
-    if: ${{ !cancelled() && needs.daten.result == 'success' && fromJSON(inputs.etappen || '4') >= 1 }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 355
-    env:
-      TRAIN_MINUTES: ${{ inputs.minuten || '320' }}
-      WIDTH: ${{ inputs.breite || '96' }}
-    steps:
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - name: PyTorch installieren
-        run: pip install torch --index-url https://download.pytorch.org/whl/cpu && pip install numpy pillow
-      - name: Trainingsdaten aus dem Cache holen
-        uses: actions/cache/restore@v4
-        with:
-          path: daten/data.npz
-          key: glasbild-daten-v3-32
-          fail-on-cache-miss: true
-      - name: Letzten Stand aus früherem Lauf holen (Weitertrainieren)
-        if: ${{ inputs.neu_starten != true }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          mkdir -p ckpt_in
-          for id in $(gh run list -R "$GITHUB_REPOSITORY" --workflow "$GITHUB_WORKFLOW" --status success --limit 30 --json databaseId -q '.[].databaseId'); do
-            if gh run download "$id" -R "$GITHUB_REPOSITORY" -n checkpoint-final -D ckpt_in 2>/dev/null; then
-              echo "Weiter mit dem Stand aus Lauf $id"; break
-            fi
-          done
-          ls -la ckpt_in || true
-      - name: Trainingsskript schreiben
-        run: |
-          cat > train.py <<'GLASBILD_EOF'
-          # GlasBild v3 – eigenes Bildmodell, trainiert von 0 auf echten Fotos (CIFAR-10, CIFAR-100, FairFace).
-          # Technik: klassen-konditioniertes GAN mit klassenabhaengiger BatchNorm im Generator, Projektions-Diskriminator
-          # mit Spektralnorm, Hinge-Loss, DiffAugment, EMA der Generator-Gewichte und einem mittrainierten Klassifizierer,
-          # der dem Generator beibringt, dass jedes Motiv eindeutig erkennbar sein muss.
-          # Laeuft in Etappen: setzt automatisch beim letzten Checkpoint fort.
-          import json, math, os, time
-          import numpy as np
-          import torch, torch.nn as nn, torch.nn.functional as F
-          from torch.nn.utils import spectral_norm as SN
-
-          T0 = time.time()
-          torch.set_num_threads(os.cpu_count() or 4)
-          MINUTES = float(os.environ.get("TRAIN_MINUTES", "320"))
-          WIDTH   = int(os.environ.get("WIDTH", "96"))
-          BATCH   = int(os.environ.get("BATCH", "128"))
-          DATA    = os.environ.get("DATA", "daten/data.npz")
-          CKPT_IN = os.environ.get("CKPT_IN", "ckpt_in/ckpt.pt")
-          OUT     = os.environ.get("OUT", "out")
-          CLS_EPOCHS = int(os.environ.get("CLS_EPOCHS", "6"))
-          LAMBDA_CLS = float(os.environ.get("LAMBDA_CLS", "0.15"))
-          ZDIM = 128
-          os.makedirs(OUT, exist_ok=True)
-          elapsed = lambda: (time.time() - T0) / 60
-
-          # ---------------------------------------------------------------- Daten
-          d = np.load(DATA, allow_pickle=False)
-          X = torch.from_numpy(d["x"])                     # uint8 [N,R,R,3]
-          Y = torch.from_numpy(d["y"].astype(np.int64))
-          META = json.loads(str(d["meta"]))
-          NC, RES, N = len(META["classes"]), X.shape[1], X.shape[0]
-          counts = torch.bincount(Y, minlength=NC).float()
-          w_img = (1.0 / counts.clamp(min=1).sqrt())[Y]    # sanfter Klassenausgleich
-          w_img = w_img / w_img.sum()
-          print(f"{N:,} Bilder, {NC} Motive, {RES}x{RES} px", flush=True)
-
-          def batch_real(B):
-              idx = torch.multinomial(w_img, B, replacement=True)
-              x = X[idx].permute(0, 3, 1, 2).float() / 127.5 - 1
-              flip = torch.rand(B) < 0.5
-              x[flip] = x[flip].flip(3)
-              return x, Y[idx]
-
-          # ---------------------------------------------------------------- DiffAugment (Zhao et al. 2020)
-          def diffaug(x):
-              B = x.shape[0]
-              x = x + (torch.rand(B, 1, 1, 1) - 0.5)
-              m = x.mean(1, keepdim=True); x = (x - m) * (torch.rand(B, 1, 1, 1) * 2) + m
-              m = x.mean([1, 2, 3], keepdim=True); x = (x - m) * (torch.rand(B, 1, 1, 1) + 0.5) + m
-              s = RES // 8                                                    # Verschiebung um bis zu 1/8
-              p = F.pad(x, (s, s, s, s))
-              ox = torch.randint(0, 2 * s + 1, (B,)); oy = torch.randint(0, 2 * s + 1, (B,))
-              ar = torch.arange(RES)
-              x = torch.stack([p[i, :, oy[i]:oy[i] + RES, ox[i]:ox[i] + RES] for i in range(B)])
-              c = RES // 2                                                    # Cutout halber Groesse
-              cy = torch.randint(0, RES + 1 - c, (B, 1, 1)); cx = torch.randint(0, RES + 1 - c, (B, 1, 1))
-              yy = ar.view(1, RES, 1); xx = ar.view(1, 1, RES)
-              mask = ~((yy >= cy) & (yy < cy + c) & (xx >= cx) & (xx < cx + c))
-              return x * mask.unsqueeze(1).float()
-
-          # ---------------------------------------------------------------- Netze
-          class CBN(nn.Module):
-              """BatchNorm ohne eigene Skalierung; Skalierung/Verschiebung kommt pro Motiv aus einer Tabelle."""
-              def __init__(s, c):
-                  super().__init__()
-                  s.bn = nn.BatchNorm2d(c, affine=False)
-                  s.g = nn.Embedding(NC, c); s.b = nn.Embedding(NC, c)
-                  nn.init.zeros_(s.g.weight); nn.init.zeros_(s.b.weight)
-              def forward(s, x, y):
-                  return s.bn(x) * (1 + s.g(y))[:, :, None, None] + s.b(y)[:, :, None, None]
-
-          class G(nn.Module):
-              def __init__(s, w):
-                  super().__init__()
-                  s.nup = int(math.log2(RES // 4)); c = w * 2 ** (s.nup - 1); s.c0 = c
-                  s.fc = nn.Linear(ZDIM + NC, 16 * c); s.bn = nn.ModuleList([CBN(c)]); s.up = nn.ModuleList()
-                  for _ in range(s.nup):
-                      s.up.append(nn.ConvTranspose2d(c, c // 2, 4, 2, 1)); s.bn.append(CBN(c // 2)); c //= 2
-                  s.out = nn.Conv2d(c, 3, 3, 1, 1)
-              def forward(s, z, y):
-                  h = s.fc(torch.cat([z, F.one_hot(y, NC).float()], 1)).view(-1, s.c0, 4, 4)
-                  h = F.relu(s.bn[0](h, y))
-                  for k, up in enumerate(s.up):
-                      h = F.relu(s.bn[k + 1](up(h), y))
-                  return torch.tanh(s.out(h))
-
-          class D(nn.Module):
-              def __init__(s, w):
-                  super().__init__()
-                  L, c, ci = [], w, 3
-                  for k in range(int(math.log2(RES // 4))):
-                      L += [SN(nn.Conv2d(ci, c, 3, 1, 1)), SN(nn.Conv2d(c, c, 4, 2, 1))]; ci = c; c *= 2
-                  s.convs = nn.ModuleList(L)
-                  s.lin = SN(nn.Linear(ci, 1)); s.emb = SN(nn.Embedding(NC, ci))
-              def forward(s, x, y):
-                  h = x
-                  for c in s.convs: h = F.leaky_relu(c(h), 0.1)
-                  h = h.sum([2, 3])
-                  return s.lin(h).squeeze(1) + (s.emb(y) * h).sum(1)
-
-          class C(nn.Module):
-              """Kleiner Klassifizierer: lernt, welches Motiv auf einem Bild ist (auch in der App zum Pruefen)."""
-              def __init__(s):
-                  super().__init__()
-                  chans = [(3, 32, 1), (32, 64, 2), (64, 64, 1), (64, 128, 2), (128, 128, 1), (128, 256, 2)]
-                  s.convs = nn.ModuleList([nn.Conv2d(a, b, 3, st, 1) for a, b, st in chans])
-                  s.bns = nn.ModuleList([nn.BatchNorm2d(b) for _, b, _ in chans])
-                  s.fc = nn.Linear(256, NC)
-              def forward(s, x):
-                  h = x
-                  for c, b in zip(s.convs, s.bns): h = F.relu(b(c(h)))
-                  return s.fc(h.mean([2, 3]))
-
-          def nparams(m): return sum(p.numel() for p in m.parameters())
-
-          # ---------------------------------------------------------------- Checkpoint laden oder bei 0 anfangen
-          g, dnet, cls = G(WIDTH), D(WIDTH), C()
-          g_ema = G(WIDTH); g_ema.load_state_dict(g.state_dict())
-          for p in g_ema.parameters(): p.requires_grad_(False)
-          og = torch.optim.Adam(g.parameters(), 1e-4, betas=(0.0, 0.999))
-          od = torch.optim.Adam(dnet.parameters(), 4e-4, betas=(0.0, 0.999))
-          state = {"step": 0, "seen": 0, "cls_done": False, "hours": 0.0, "etappen": 0}
-          if os.path.exists(CKPT_IN):
-              ck = torch.load(CKPT_IN, map_location="cpu", weights_only=False)
-              same = ck.get("meta_classes") == META["classes"] and ck.get("width") == WIDTH and ck.get("res") == RES
-              if same:
-                  g.load_state_dict(ck["g"]); g_ema.load_state_dict(ck["g_ema"]); dnet.load_state_dict(ck["d"])
-                  cls.load_state_dict(ck["cls"]); og.load_state_dict(ck["og"]); od.load_state_dict(ck["od"]); state = ck["state"]
-                  print(f"Fortsetzung bei Schritt {state['step']:,} ({state['hours']:.1f} h bisher)", flush=True)
-              else:
-                  print("::warning::Checkpoint passt nicht (andere Motive/Groesse) – Neustart bei 0", flush=True)
-          else:
-              print("Kein Checkpoint – Start bei 0 mit zufaelligen Gewichten", flush=True)
-          print(f"Parameter: Generator {nparams(g):,} | Diskriminator {nparams(dnet):,} | Klassifizierer {nparams(cls):,}", flush=True)
-
-          # ---------------------------------------------------------------- 1) Klassifizierer (nur beim allerersten Mal)
-          if not state["cls_done"]:
-              oc = torch.optim.SGD(cls.parameters(), 0.05, momentum=0.9, weight_decay=5e-4, nesterov=True)
-              steps_ep = N // 128; total = CLS_EPOCHS * steps_ep
-              sched = torch.optim.lr_scheduler.OneCycleLR(oc, 0.1, total_steps=total)
-              cls.train(); t = 0
-              for ep in range(CLS_EPOCHS):
-                  perm = torch.randperm(N); correct = 0
-                  for i in range(steps_ep):
-                      idx = perm[i * 128:(i + 1) * 128]
-                      x = X[idx].permute(0, 3, 1, 2).float() / 127.5 - 1; y = Y[idx]
-                      if torch.rand(1) < 0.5: x = x.flip(3)
-                      sh = RES // 8; x = torch.roll(F.pad(x, (sh,) * 4, mode="reflect"), (int(torch.randint(-sh, sh + 1, ())), int(torch.randint(-sh, sh + 1, ()))), (2, 3))[:, :, sh:sh + RES, sh:sh + RES]
-                      out = cls(x); loss = F.cross_entropy(out, y, label_smoothing=0.1)
-                      oc.zero_grad(set_to_none=True); loss.backward(); oc.step(); sched.step()
-                      correct += (out.argmax(1) == y).sum().item()
-                  print(f"Klassifizierer Epoche {ep+1}/{CLS_EPOCHS}: Trefferquote {correct / (steps_ep * 128):.1%} | {elapsed():.0f} min", flush=True)
-              state["cls_done"] = True
-          cls.eval()
-          for p in cls.parameters(): p.requires_grad_(False)
-
-          # ---------------------------------------------------------------- 2) GAN-Training bis zum Zeitbudget
-          def save_ckpt():
-              torch.save({"g": g.state_dict(), "g_ema": g_ema.state_dict(), "d": dnet.state_dict(), "cls": cls.state_dict(),
-                          "og": og.state_dict(), "od": od.state_dict(), "state": state, "meta_classes": META["classes"],
-                          "width": WIDTH, "res": RES}, os.path.join(OUT, "ckpt.pt"))
-
-          t_start = time.time(); last_save = time.time(); step0 = state["step"]
-          while elapsed() < MINUTES:
-              xr, yr = batch_real(BATCH)
-              yf = Y[torch.multinomial(w_img, BATCH, replacement=True)]
-              z = torch.randn(BATCH, ZDIM)
-              xf = g(z, yf)
-              ld = F.relu(1 - dnet(diffaug(xr), yr)).mean() + F.relu(1 + dnet(diffaug(xf.detach()), yf)).mean()
-              od.zero_grad(set_to_none=True); ld.backward(); od.step()
-              lg_adv = -dnet(diffaug(xf), yf).mean()
-              lg_cls = F.cross_entropy(cls(xf), yf)
-              lg = lg_adv + LAMBDA_CLS * lg_cls
-              og.zero_grad(set_to_none=True); lg.backward(); og.step()
-              with torch.no_grad():
-                  beta = 0.999 if state["step"] > 2000 else 0.0
-                  for pe, p in zip(g_ema.parameters(), g.parameters()): pe.lerp_(p, 1 - beta)
-                  for be, b in zip(g_ema.buffers(), g.buffers()): be.copy_(b)
-              state["step"] += 1; state["seen"] += BATCH
-              if state["step"] % 100 == 0:
-                  sps = (state["step"] - step0) / (time.time() - t_start)
-                  print(f"Schritt {state['step']:,} | D {ld.item():.3f} | G {lg_adv.item():.3f} | erkennbar {lg_cls.item():.2f} | {sps:.2f} Schritte/s | {elapsed():.0f} min", flush=True)
-              if time.time() - last_save > 1800: save_ckpt(); last_save = time.time()
-
-          state["hours"] += (time.time() - t_start) / 3600; state["etappen"] += 1
-          save_ckpt()
-
-          # ---------------------------------------------------------------- 3) Export fuer die App (BatchNorm eingefaltet)
-          @torch.no_grad()
-          def export():
-              ge = g_ema; ge.eval(); tensors = []
-              # Generator-BN-Statistik mit EMA-Gewichten neu messen (wichtig fuer saubere Bilder)
-              for m in ge.modules():
-                  if isinstance(m, nn.BatchNorm2d): m.reset_running_stats(); m.momentum = None
-              ge.train()
-              for _ in range(40):
-                  y = Y[torch.multinomial(w_img, 256, replacement=True)]; ge(torch.randn(256, ZDIM), y)
-              ge.eval()
-              tensors.append(("g.fc.w", ge.fc.weight)); tensors.append(("g.fc.b", ge.fc.bias))
-              for k, cb in enumerate(ge.bn):
-                  inv = 1 / torch.sqrt(cb.bn.running_var + cb.bn.eps)
-                  tensors += [(f"g.bn{k}.scale", inv), (f"g.bn{k}.shift", -cb.bn.running_mean * inv),
-                              (f"g.bn{k}.cg", 1 + cb.g.weight), (f"g.bn{k}.cb", cb.b.weight)]
-              for k, up in enumerate(ge.up, 1):
-                  tensors += [(f"g.up{k}.w", up.weight), (f"g.up{k}.b", up.bias)]
-              tensors += [("g.out.w", ge.out.weight), ("g.out.b", ge.out.bias)]
-              for k, (c, b) in enumerate(zip(cls.convs, cls.bns)):
-                  s = b.weight / torch.sqrt(b.running_var + b.eps)
-                  tensors += [(f"c.conv{k}.w", c.weight * s.view(-1, 1, 1, 1)), (f"c.conv{k}.b", (c.bias - b.running_mean) * s + b.bias)]
-              tensors += [("c.fc.w", cls.fc.weight), ("c.fc.b", cls.fc.bias)]
-              meta = {"name": "GlasBild-GAN v3", "zdim": ZDIM, "res": RES, "width": WIDTH, "nup": ge.nup, "c0": ge.c0,
-                      "classes": META["classes"], "steps": state["step"], "seen": state["seen"], "hours": round(state["hours"], 2),
-                      "etappen": state["etappen"], "images": N, "params": nparams(ge), "params_d": nparams(dnet),
-                      "params_c": nparams(cls), "cls_strides": [1, 2, 1, 2, 1, 2], "tensors": []}
-              off = 0
-              with open(os.path.join(OUT, "model.bin"), "wb") as f:
-                  for name, t in tensors:
-                      a = t.detach().float().contiguous().numpy(); f.write(a.tobytes())
-                      meta["tensors"].append({"name": name, "shape": list(a.shape), "offset": off}); off += a.size
-              # Referenzwerte fuer den Test der JS-Engine
-              z = torch.randn(1, ZDIM, generator=torch.Generator().manual_seed(7)); y = torch.tensor([min(3, NC - 1)])
-              img = ge(z, y); ref = img[0].permute(1, 2, 0).flatten()
-              meta["test"] = {"z": z[0].tolist(), "label": int(y[0]), "out": ref[:64].tolist(), "logits": cls(img)[0][:8].tolist()}
-              with open(os.path.join(OUT, "model.json"), "w") as f: json.dump(meta, f)
-              # Vorschau: 12 Motive x 8 Bilder
-              pick = torch.linspace(0, NC - 1, 12).long()
-              yy = pick.repeat_interleave(8); im = ((ge(torch.randn(96, ZDIM), yy) + 1) * 127.5).clamp(0, 255).byte()
-              grid = im.view(12, 8, 3, RES, RES).permute(0, 3, 1, 4, 2).reshape(12 * RES, 8 * RES, 3).numpy()
-              from PIL import Image; Image.fromarray(grid).resize((8 * 96, 12 * 96), Image.NEAREST).save(os.path.join(OUT, "vorschau.png"))
-              print(f"Export: {meta['params']:,} Generator-Parameter, {off * 4 / 1e6:.1f} MB, Schritt {state['step']:,}", flush=True)
-          export()
-          GLASBILD_EOF
-      - name: "Trainieren (Etappe 1)"
-        run: python train.py
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ckpt-1
-          path: out/ckpt.pt
-          retention-days: 3
-      - uses: actions/upload-artifact@v4
-        with:
-          name: modell-etappe-1
-          path: |
-            out/model.json
-            out/model.bin
-            out/vorschau.png
-          retention-days: 14
-
-  train2:
-    name: "Training Etappe 2"
-    needs: [daten, train1]
-    if: ${{ !cancelled() && needs.daten.result == 'success' && needs.train1.result == 'success' && fromJSON(inputs.etappen || '4') >= 2 }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 355
-    env:
-      TRAIN_MINUTES: ${{ inputs.minuten || '320' }}
-      WIDTH: ${{ inputs.breite || '96' }}
-    steps:
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - name: PyTorch installieren
-        run: pip install torch --index-url https://download.pytorch.org/whl/cpu && pip install numpy pillow
-      - name: Trainingsdaten aus dem Cache holen
-        uses: actions/cache/restore@v4
-        with:
-          path: daten/data.npz
-          key: glasbild-daten-v3-32
-          fail-on-cache-miss: true
-      - name: Stand aus Etappe 1 holen
-        uses: actions/download-artifact@v4
-        with:
-          name: ckpt-1
-          path: ckpt_in
-      - name: Trainingsskript schreiben
-        run: |
-          cat > train.py <<'GLASBILD_EOF'
-          # GlasBild v3 – eigenes Bildmodell, trainiert von 0 auf echten Fotos (CIFAR-10, CIFAR-100, FairFace).
-          # Technik: klassen-konditioniertes GAN mit klassenabhaengiger BatchNorm im Generator, Projektions-Diskriminator
-          # mit Spektralnorm, Hinge-Loss, DiffAugment, EMA der Generator-Gewichte und einem mittrainierten Klassifizierer,
-          # der dem Generator beibringt, dass jedes Motiv eindeutig erkennbar sein muss.
-          # Laeuft in Etappen: setzt automatisch beim letzten Checkpoint fort.
-          import json, math, os, time
-          import numpy as np
-          import torch, torch.nn as nn, torch.nn.functional as F
-          from torch.nn.utils import spectral_norm as SN
-
-          T0 = time.time()
-          torch.set_num_threads(os.cpu_count() or 4)
-          MINUTES = float(os.environ.get("TRAIN_MINUTES", "320"))
-          WIDTH   = int(os.environ.get("WIDTH", "96"))
-          BATCH   = int(os.environ.get("BATCH", "128"))
-          DATA    = os.environ.get("DATA", "daten/data.npz")
-          CKPT_IN = os.environ.get("CKPT_IN", "ckpt_in/ckpt.pt")
-          OUT     = os.environ.get("OUT", "out")
-          CLS_EPOCHS = int(os.environ.get("CLS_EPOCHS", "6"))
-          LAMBDA_CLS = float(os.environ.get("LAMBDA_CLS", "0.15"))
-          ZDIM = 128
-          os.makedirs(OUT, exist_ok=True)
-          elapsed = lambda: (time.time() - T0) / 60
-
-          # ---------------------------------------------------------------- Daten
-          d = np.load(DATA, allow_pickle=False)
-          X = torch.from_numpy(d["x"])                     # uint8 [N,R,R,3]
-          Y = torch.from_numpy(d["y"].astype(np.int64))
-          META = json.loads(str(d["meta"]))
-          NC, RES, N = len(META["classes"]), X.shape[1], X.shape[0]
-          counts = torch.bincount(Y, minlength=NC).float()
-          w_img = (1.0 / counts.clamp(min=1).sqrt())[Y]    # sanfter Klassenausgleich
-          w_img = w_img / w_img.sum()
-          print(f"{N:,} Bilder, {NC} Motive, {RES}x{RES} px", flush=True)
-
-          def batch_real(B):
-              idx = torch.multinomial(w_img, B, replacement=True)
-              x = X[idx].permute(0, 3, 1, 2).float() / 127.5 - 1
-              flip = torch.rand(B) < 0.5
-              x[flip] = x[flip].flip(3)
-              return x, Y[idx]
-
-          # ---------------------------------------------------------------- DiffAugment (Zhao et al. 2020)
-          def diffaug(x):
-              B = x.shape[0]
-              x = x + (torch.rand(B, 1, 1, 1) - 0.5)
-              m = x.mean(1, keepdim=True); x = (x - m) * (torch.rand(B, 1, 1, 1) * 2) + m
-              m = x.mean([1, 2, 3], keepdim=True); x = (x - m) * (torch.rand(B, 1, 1, 1) + 0.5) + m
-              s = RES // 8                                                    # Verschiebung um bis zu 1/8
-              p = F.pad(x, (s, s, s, s))
-              ox = torch.randint(0, 2 * s + 1, (B,)); oy = torch.randint(0, 2 * s + 1, (B,))
-              ar = torch.arange(RES)
-              x = torch.stack([p[i, :, oy[i]:oy[i] + RES, ox[i]:ox[i] + RES] for i in range(B)])
-              c = RES // 2                                                    # Cutout halber Groesse
-              cy = torch.randint(0, RES + 1 - c, (B, 1, 1)); cx = torch.randint(0, RES + 1 - c, (B, 1, 1))
-              yy = ar.view(1, RES, 1); xx = ar.view(1, 1, RES)
-              mask = ~((yy >= cy) & (yy < cy + c) & (xx >= cx) & (xx < cx + c))
-              return x * mask.unsqueeze(1).float()
-
-          # ---------------------------------------------------------------- Netze
-          class CBN(nn.Module):
-              """BatchNorm ohne eigene Skalierung; Skalierung/Verschiebung kommt pro Motiv aus einer Tabelle."""
-              def __init__(s, c):
-                  super().__init__()
-                  s.bn = nn.BatchNorm2d(c, affine=False)
-                  s.g = nn.Embedding(NC, c); s.b = nn.Embedding(NC, c)
-                  nn.init.zeros_(s.g.weight); nn.init.zeros_(s.b.weight)
-              def forward(s, x, y):
-                  return s.bn(x) * (1 + s.g(y))[:, :, None, None] + s.b(y)[:, :, None, None]
-
-          class G(nn.Module):
-              def __init__(s, w):
-                  super().__init__()
-                  s.nup = int(math.log2(RES // 4)); c = w * 2 ** (s.nup - 1); s.c0 = c
-                  s.fc = nn.Linear(ZDIM + NC, 16 * c); s.bn = nn.ModuleList([CBN(c)]); s.up = nn.ModuleList()
-                  for _ in range(s.nup):
-                      s.up.append(nn.ConvTranspose2d(c, c // 2, 4, 2, 1)); s.bn.append(CBN(c // 2)); c //= 2
-                  s.out = nn.Conv2d(c, 3, 3, 1, 1)
-              def forward(s, z, y):
-                  h = s.fc(torch.cat([z, F.one_hot(y, NC).float()], 1)).view(-1, s.c0, 4, 4)
-                  h = F.relu(s.bn[0](h, y))
-                  for k, up in enumerate(s.up):
-                      h = F.relu(s.bn[k + 1](up(h), y))
-                  return torch.tanh(s.out(h))
-
-          class D(nn.Module):
-              def __init__(s, w):
-                  super().__init__()
-                  L, c, ci = [], w, 3
-                  for k in range(int(math.log2(RES // 4))):
-                      L += [SN(nn.Conv2d(ci, c, 3, 1, 1)), SN(nn.Conv2d(c, c, 4, 2, 1))]; ci = c; c *= 2
-                  s.convs = nn.ModuleList(L)
-                  s.lin = SN(nn.Linear(ci, 1)); s.emb = SN(nn.Embedding(NC, ci))
-              def forward(s, x, y):
-                  h = x
-                  for c in s.convs: h = F.leaky_relu(c(h), 0.1)
-                  h = h.sum([2, 3])
-                  return s.lin(h).squeeze(1) + (s.emb(y) * h).sum(1)
-
-          class C(nn.Module):
-              """Kleiner Klassifizierer: lernt, welches Motiv auf einem Bild ist (auch in der App zum Pruefen)."""
-              def __init__(s):
-                  super().__init__()
-                  chans = [(3, 32, 1), (32, 64, 2), (64, 64, 1), (64, 128, 2), (128, 128, 1), (128, 256, 2)]
-                  s.convs = nn.ModuleList([nn.Conv2d(a, b, 3, st, 1) for a, b, st in chans])
-                  s.bns = nn.ModuleList([nn.BatchNorm2d(b) for _, b, _ in chans])
-                  s.fc = nn.Linear(256, NC)
-              def forward(s, x):
-                  h = x
-                  for c, b in zip(s.convs, s.bns): h = F.relu(b(c(h)))
-                  return s.fc(h.mean([2, 3]))
-
-          def nparams(m): return sum(p.numel() for p in m.parameters())
-
-          # ---------------------------------------------------------------- Checkpoint laden oder bei 0 anfangen
-          g, dnet, cls = G(WIDTH), D(WIDTH), C()
-          g_ema = G(WIDTH); g_ema.load_state_dict(g.state_dict())
-          for p in g_ema.parameters(): p.requires_grad_(False)
-          og = torch.optim.Adam(g.parameters(), 1e-4, betas=(0.0, 0.999))
-          od = torch.optim.Adam(dnet.parameters(), 4e-4, betas=(0.0, 0.999))
-          state = {"step": 0, "seen": 0, "cls_done": False, "hours": 0.0, "etappen": 0}
-          if os.path.exists(CKPT_IN):
-              ck = torch.load(CKPT_IN, map_location="cpu", weights_only=False)
-              same = ck.get("meta_classes") == META["classes"] and ck.get("width") == WIDTH and ck.get("res") == RES
-              if same:
-                  g.load_state_dict(ck["g"]); g_ema.load_state_dict(ck["g_ema"]); dnet.load_state_dict(ck["d"])
-                  cls.load_state_dict(ck["cls"]); og.load_state_dict(ck["og"]); od.load_state_dict(ck["od"]); state = ck["state"]
-                  print(f"Fortsetzung bei Schritt {state['step']:,} ({state['hours']:.1f} h bisher)", flush=True)
-              else:
-                  print("::warning::Checkpoint passt nicht (andere Motive/Groesse) – Neustart bei 0", flush=True)
-          else:
-              print("Kein Checkpoint – Start bei 0 mit zufaelligen Gewichten", flush=True)
-          print(f"Parameter: Generator {nparams(g):,} | Diskriminator {nparams(dnet):,} | Klassifizierer {nparams(cls):,}", flush=True)
-
-          # ---------------------------------------------------------------- 1) Klassifizierer (nur beim allerersten Mal)
-          if not state["cls_done"]:
-              oc = torch.optim.SGD(cls.parameters(), 0.05, momentum=0.9, weight_decay=5e-4, nesterov=True)
-              steps_ep = N // 128; total = CLS_EPOCHS * steps_ep
-              sched = torch.optim.lr_scheduler.OneCycleLR(oc, 0.1, total_steps=total)
-              cls.train(); t = 0
-              for ep in range(CLS_EPOCHS):
-                  perm = torch.randperm(N); correct = 0
-                  for i in range(steps_ep):
-                      idx = perm[i * 128:(i + 1) * 128]
-                      x = X[idx].permute(0, 3, 1, 2).float() / 127.5 - 1; y = Y[idx]
-                      if torch.rand(1) < 0.5: x = x.flip(3)
-                      sh = RES // 8; x = torch.roll(F.pad(x, (sh,) * 4, mode="reflect"), (int(torch.randint(-sh, sh + 1, ())), int(torch.randint(-sh, sh + 1, ()))), (2, 3))[:, :, sh:sh + RES, sh:sh + RES]
-                      out = cls(x); loss = F.cross_entropy(out, y, label_smoothing=0.1)
-                      oc.zero_grad(set_to_none=True); loss.backward(); oc.step(); sched.step()
-                      correct += (out.argmax(1) == y).sum().item()
-                  print(f"Klassifizierer Epoche {ep+1}/{CLS_EPOCHS}: Trefferquote {correct / (steps_ep * 128):.1%} | {elapsed():.0f} min", flush=True)
-              state["cls_done"] = True
-          cls.eval()
-          for p in cls.parameters(): p.requires_grad_(False)
-
-          # ---------------------------------------------------------------- 2) GAN-Training bis zum Zeitbudget
-          def save_ckpt():
-              torch.save({"g": g.state_dict(), "g_ema": g_ema.state_dict(), "d": dnet.state_dict(), "cls": cls.state_dict(),
-                          "og": og.state_dict(), "od": od.state_dict(), "state": state, "meta_classes": META["classes"],
-                          "width": WIDTH, "res": RES}, os.path.join(OUT, "ckpt.pt"))
-
-          t_start = time.time(); last_save = time.time(); step0 = state["step"]
-          while elapsed() < MINUTES:
-              xr, yr = batch_real(BATCH)
-              yf = Y[torch.multinomial(w_img, BATCH, replacement=True)]
-              z = torch.randn(BATCH, ZDIM)
-              xf = g(z, yf)
-              ld = F.relu(1 - dnet(diffaug(xr), yr)).mean() + F.relu(1 + dnet(diffaug(xf.detach()), yf)).mean()
-              od.zero_grad(set_to_none=True); ld.backward(); od.step()
-              lg_adv = -dnet(diffaug(xf), yf).mean()
-              lg_cls = F.cross_entropy(cls(xf), yf)
-              lg = lg_adv + LAMBDA_CLS * lg_cls
-              og.zero_grad(set_to_none=True); lg.backward(); og.step()
-              with torch.no_grad():
-                  beta = 0.999 if state["step"] > 2000 else 0.0
-                  for pe, p in zip(g_ema.parameters(), g.parameters()): pe.lerp_(p, 1 - beta)
-                  for be, b in zip(g_ema.buffers(), g.buffers()): be.copy_(b)
-              state["step"] += 1; state["seen"] += BATCH
-              if state["step"] % 100 == 0:
-                  sps = (state["step"] - step0) / (time.time() - t_start)
-                  print(f"Schritt {state['step']:,} | D {ld.item():.3f} | G {lg_adv.item():.3f} | erkennbar {lg_cls.item():.2f} | {sps:.2f} Schritte/s | {elapsed():.0f} min", flush=True)
-              if time.time() - last_save > 1800: save_ckpt(); last_save = time.time()
-
-          state["hours"] += (time.time() - t_start) / 3600; state["etappen"] += 1
-          save_ckpt()
-
-          # ---------------------------------------------------------------- 3) Export fuer die App (BatchNorm eingefaltet)
-          @torch.no_grad()
-          def export():
-              ge = g_ema; ge.eval(); tensors = []
-              # Generator-BN-Statistik mit EMA-Gewichten neu messen (wichtig fuer saubere Bilder)
-              for m in ge.modules():
-                  if isinstance(m, nn.BatchNorm2d): m.reset_running_stats(); m.momentum = None
-              ge.train()
-              for _ in range(40):
-                  y = Y[torch.multinomial(w_img, 256, replacement=True)]; ge(torch.randn(256, ZDIM), y)
-              ge.eval()
-              tensors.append(("g.fc.w", ge.fc.weight)); tensors.append(("g.fc.b", ge.fc.bias))
-              for k, cb in enumerate(ge.bn):
-                  inv = 1 / torch.sqrt(cb.bn.running_var + cb.bn.eps)
-                  tensors += [(f"g.bn{k}.scale", inv), (f"g.bn{k}.shift", -cb.bn.running_mean * inv),
-                              (f"g.bn{k}.cg", 1 + cb.g.weight), (f"g.bn{k}.cb", cb.b.weight)]
-              for k, up in enumerate(ge.up, 1):
-                  tensors += [(f"g.up{k}.w", up.weight), (f"g.up{k}.b", up.bias)]
-              tensors += [("g.out.w", ge.out.weight), ("g.out.b", ge.out.bias)]
-              for k, (c, b) in enumerate(zip(cls.convs, cls.bns)):
-                  s = b.weight / torch.sqrt(b.running_var + b.eps)
-                  tensors += [(f"c.conv{k}.w", c.weight * s.view(-1, 1, 1, 1)), (f"c.conv{k}.b", (c.bias - b.running_mean) * s + b.bias)]
-              tensors += [("c.fc.w", cls.fc.weight), ("c.fc.b", cls.fc.bias)]
-              meta = {"name": "GlasBild-GAN v3", "zdim": ZDIM, "res": RES, "width": WIDTH, "nup": ge.nup, "c0": ge.c0,
-                      "classes": META["classes"], "steps": state["step"], "seen": state["seen"], "hours": round(state["hours"], 2),
-                      "etappen": state["etappen"], "images": N, "params": nparams(ge), "params_d": nparams(dnet),
-                      "params_c": nparams(cls), "cls_strides": [1, 2, 1, 2, 1, 2], "tensors": []}
-              off = 0
-              with open(os.path.join(OUT, "model.bin"), "wb") as f:
-                  for name, t in tensors:
-                      a = t.detach().float().contiguous().numpy(); f.write(a.tobytes())
-                      meta["tensors"].append({"name": name, "shape": list(a.shape), "offset": off}); off += a.size
-              # Referenzwerte fuer den Test der JS-Engine
-              z = torch.randn(1, ZDIM, generator=torch.Generator().manual_seed(7)); y = torch.tensor([min(3, NC - 1)])
-              img = ge(z, y); ref = img[0].permute(1, 2, 0).flatten()
-              meta["test"] = {"z": z[0].tolist(), "label": int(y[0]), "out": ref[:64].tolist(), "logits": cls(img)[0][:8].tolist()}
-              with open(os.path.join(OUT, "model.json"), "w") as f: json.dump(meta, f)
-              # Vorschau: 12 Motive x 8 Bilder
-              pick = torch.linspace(0, NC - 1, 12).long()
-              yy = pick.repeat_interleave(8); im = ((ge(torch.randn(96, ZDIM), yy) + 1) * 127.5).clamp(0, 255).byte()
-              grid = im.view(12, 8, 3, RES, RES).permute(0, 3, 1, 4, 2).reshape(12 * RES, 8 * RES, 3).numpy()
-              from PIL import Image; Image.fromarray(grid).resize((8 * 96, 12 * 96), Image.NEAREST).save(os.path.join(OUT, "vorschau.png"))
-              print(f"Export: {meta['params']:,} Generator-Parameter, {off * 4 / 1e6:.1f} MB, Schritt {state['step']:,}", flush=True)
-          export()
-          GLASBILD_EOF
-      - name: "Trainieren (Etappe 2)"
-        run: python train.py
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ckpt-2
-          path: out/ckpt.pt
-          retention-days: 3
-      - uses: actions/upload-artifact@v4
-        with:
-          name: modell-etappe-2
-          path: |
-            out/model.json
-            out/model.bin
-            out/vorschau.png
-          retention-days: 14
-
-  train3:
-    name: "Training Etappe 3"
-    needs: [daten, train2]
-    if: ${{ !cancelled() && needs.daten.result == 'success' && needs.train2.result == 'success' && fromJSON(inputs.etappen || '4') >= 3 }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 355
-    env:
-      TRAIN_MINUTES: ${{ inputs.minuten || '320' }}
-      WIDTH: ${{ inputs.breite || '96' }}
-    steps:
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - name: PyTorch installieren
-        run: pip install torch --index-url https://download.pytorch.org/whl/cpu && pip install numpy pillow
-      - name: Trainingsdaten aus dem Cache holen
-        uses: actions/cache/restore@v4
-        with:
-          path: daten/data.npz
-          key: glasbild-daten-v3-32
-          fail-on-cache-miss: true
-      - name: Stand aus Etappe 2 holen
-        uses: actions/download-artifact@v4
-        with:
-          name: ckpt-2
-          path: ckpt_in
-      - name: Trainingsskript schreiben
-        run: |
-          cat > train.py <<'GLASBILD_EOF'
-          # GlasBild v3 – eigenes Bildmodell, trainiert von 0 auf echten Fotos (CIFAR-10, CIFAR-100, FairFace).
-          # Technik: klassen-konditioniertes GAN mit klassenabhaengiger BatchNorm im Generator, Projektions-Diskriminator
-          # mit Spektralnorm, Hinge-Loss, DiffAugment, EMA der Generator-Gewichte und einem mittrainierten Klassifizierer,
-          # der dem Generator beibringt, dass jedes Motiv eindeutig erkennbar sein muss.
-          # Laeuft in Etappen: setzt automatisch beim letzten Checkpoint fort.
-          import json, math, os, time
-          import numpy as np
-          import torch, torch.nn as nn, torch.nn.functional as F
-          from torch.nn.utils import spectral_norm as SN
-
-          T0 = time.time()
-          torch.set_num_threads(os.cpu_count() or 4)
-          MINUTES = float(os.environ.get("TRAIN_MINUTES", "320"))
-          WIDTH   = int(os.environ.get("WIDTH", "96"))
-          BATCH   = int(os.environ.get("BATCH", "128"))
-          DATA    = os.environ.get("DATA", "daten/data.npz")
-          CKPT_IN = os.environ.get("CKPT_IN", "ckpt_in/ckpt.pt")
-          OUT     = os.environ.get("OUT", "out")
-          CLS_EPOCHS = int(os.environ.get("CLS_EPOCHS", "6"))
-          LAMBDA_CLS = float(os.environ.get("LAMBDA_CLS", "0.15"))
-          ZDIM = 128
-          os.makedirs(OUT, exist_ok=True)
-          elapsed = lambda: (time.time() - T0) / 60
-
-          # ---------------------------------------------------------------- Daten
-          d = np.load(DATA, allow_pickle=False)
-          X = torch.from_numpy(d["x"])                     # uint8 [N,R,R,3]
-          Y = torch.from_numpy(d["y"].astype(np.int64))
-          META = json.loads(str(d["meta"]))
-          NC, RES, N = len(META["classes"]), X.shape[1], X.shape[0]
-          counts = torch.bincount(Y, minlength=NC).float()
-          w_img = (1.0 / counts.clamp(min=1).sqrt())[Y]    # sanfter Klassenausgleich
-          w_img = w_img / w_img.sum()
-          print(f"{N:,} Bilder, {NC} Motive, {RES}x{RES} px", flush=True)
-
-          def batch_real(B):
-              idx = torch.multinomial(w_img, B, replacement=True)
-              x = X[idx].permute(0, 3, 1, 2).float() / 127.5 - 1
-              flip = torch.rand(B) < 0.5
-              x[flip] = x[flip].flip(3)
-              return x, Y[idx]
-
-          # ---------------------------------------------------------------- DiffAugment (Zhao et al. 2020)
-          def diffaug(x):
-              B = x.shape[0]
-              x = x + (torch.rand(B, 1, 1, 1) - 0.5)
-              m = x.mean(1, keepdim=True); x = (x - m) * (torch.rand(B, 1, 1, 1) * 2) + m
-              m = x.mean([1, 2, 3], keepdim=True); x = (x - m) * (torch.rand(B, 1, 1, 1) + 0.5) + m
-              s = RES // 8                                                    # Verschiebung um bis zu 1/8
-              p = F.pad(x, (s, s, s, s))
-              ox = torch.randint(0, 2 * s + 1, (B,)); oy = torch.randint(0, 2 * s + 1, (B,))
-              ar = torch.arange(RES)
-              x = torch.stack([p[i, :, oy[i]:oy[i] + RES, ox[i]:ox[i] + RES] for i in range(B)])
-              c = RES // 2                                                    # Cutout halber Groesse
-              cy = torch.randint(0, RES + 1 - c, (B, 1, 1)); cx = torch.randint(0, RES + 1 - c, (B, 1, 1))
-              yy = ar.view(1, RES, 1); xx = ar.view(1, 1, RES)
-              mask = ~((yy >= cy) & (yy < cy + c) & (xx >= cx) & (xx < cx + c))
-              return x * mask.unsqueeze(1).float()
-
-          # ---------------------------------------------------------------- Netze
-          class CBN(nn.Module):
-              """BatchNorm ohne eigene Skalierung; Skalierung/Verschiebung kommt pro Motiv aus einer Tabelle."""
-              def __init__(s, c):
-                  super().__init__()
-                  s.bn = nn.BatchNorm2d(c, affine=False)
-                  s.g = nn.Embedding(NC, c); s.b = nn.Embedding(NC, c)
-                  nn.init.zeros_(s.g.weight); nn.init.zeros_(s.b.weight)
-              def forward(s, x, y):
-                  return s.bn(x) * (1 + s.g(y))[:, :, None, None] + s.b(y)[:, :, None, None]
-
-          class G(nn.Module):
-              def __init__(s, w):
-                  super().__init__()
-                  s.nup = int(math.log2(RES // 4)); c = w * 2 ** (s.nup - 1); s.c0 = c
-                  s.fc = nn.Linear(ZDIM + NC, 16 * c); s.bn = nn.ModuleList([CBN(c)]); s.up = nn.ModuleList()
-                  for _ in range(s.nup):
-                      s.up.append(nn.ConvTranspose2d(c, c // 2, 4, 2, 1)); s.bn.append(CBN(c // 2)); c //= 2
-                  s.out = nn.Conv2d(c, 3, 3, 1, 1)
-              def forward(s, z, y):
-                  h = s.fc(torch.cat([z, F.one_hot(y, NC).float()], 1)).view(-1, s.c0, 4, 4)
-                  h = F.relu(s.bn[0](h, y))
-                  for k, up in enumerate(s.up):
-                      h = F.relu(s.bn[k + 1](up(h), y))
-                  return torch.tanh(s.out(h))
-
-          class D(nn.Module):
-              def __init__(s, w):
-                  super().__init__()
-                  L, c, ci = [], w, 3
-                  for k in range(int(math.log2(RES // 4))):
-                      L += [SN(nn.Conv2d(ci, c, 3, 1, 1)), SN(nn.Conv2d(c, c, 4, 2, 1))]; ci = c; c *= 2
-                  s.convs = nn.ModuleList(L)
-                  s.lin = SN(nn.Linear(ci, 1)); s.emb = SN(nn.Embedding(NC, ci))
-              def forward(s, x, y):
-                  h = x
-                  for c in s.convs: h = F.leaky_relu(c(h), 0.1)
-                  h = h.sum([2, 3])
-                  return s.lin(h).squeeze(1) + (s.emb(y) * h).sum(1)
-
-          class C(nn.Module):
-              """Kleiner Klassifizierer: lernt, welches Motiv auf einem Bild ist (auch in der App zum Pruefen)."""
-              def __init__(s):
-                  super().__init__()
-                  chans = [(3, 32, 1), (32, 64, 2), (64, 64, 1), (64, 128, 2), (128, 128, 1), (128, 256, 2)]
-                  s.convs = nn.ModuleList([nn.Conv2d(a, b, 3, st, 1) for a, b, st in chans])
-                  s.bns = nn.ModuleList([nn.BatchNorm2d(b) for _, b, _ in chans])
-                  s.fc = nn.Linear(256, NC)
-              def forward(s, x):
-                  h = x
-                  for c, b in zip(s.convs, s.bns): h = F.relu(b(c(h)))
-                  return s.fc(h.mean([2, 3]))
-
-          def nparams(m): return sum(p.numel() for p in m.parameters())
-
-          # ---------------------------------------------------------------- Checkpoint laden oder bei 0 anfangen
-          g, dnet, cls = G(WIDTH), D(WIDTH), C()
-          g_ema = G(WIDTH); g_ema.load_state_dict(g.state_dict())
-          for p in g_ema.parameters(): p.requires_grad_(False)
-          og = torch.optim.Adam(g.parameters(), 1e-4, betas=(0.0, 0.999))
-          od = torch.optim.Adam(dnet.parameters(), 4e-4, betas=(0.0, 0.999))
-          state = {"step": 0, "seen": 0, "cls_done": False, "hours": 0.0, "etappen": 0}
-          if os.path.exists(CKPT_IN):
-              ck = torch.load(CKPT_IN, map_location="cpu", weights_only=False)
-              same = ck.get("meta_classes") == META["classes"] and ck.get("width") == WIDTH and ck.get("res") == RES
-              if same:
-                  g.load_state_dict(ck["g"]); g_ema.load_state_dict(ck["g_ema"]); dnet.load_state_dict(ck["d"])
-                  cls.load_state_dict(ck["cls"]); og.load_state_dict(ck["og"]); od.load_state_dict(ck["od"]); state = ck["state"]
-                  print(f"Fortsetzung bei Schritt {state['step']:,} ({state['hours']:.1f} h bisher)", flush=True)
-              else:
-                  print("::warning::Checkpoint passt nicht (andere Motive/Groesse) – Neustart bei 0", flush=True)
-          else:
-              print("Kein Checkpoint – Start bei 0 mit zufaelligen Gewichten", flush=True)
-          print(f"Parameter: Generator {nparams(g):,} | Diskriminator {nparams(dnet):,} | Klassifizierer {nparams(cls):,}", flush=True)
-
-          # ---------------------------------------------------------------- 1) Klassifizierer (nur beim allerersten Mal)
-          if not state["cls_done"]:
-              oc = torch.optim.SGD(cls.parameters(), 0.05, momentum=0.9, weight_decay=5e-4, nesterov=True)
-              steps_ep = N // 128; total = CLS_EPOCHS * steps_ep
-              sched = torch.optim.lr_scheduler.OneCycleLR(oc, 0.1, total_steps=total)
-              cls.train(); t = 0
-              for ep in range(CLS_EPOCHS):
-                  perm = torch.randperm(N); correct = 0
-                  for i in range(steps_ep):
-                      idx = perm[i * 128:(i + 1) * 128]
-                      x = X[idx].permute(0, 3, 1, 2).float() / 127.5 - 1; y = Y[idx]
-                      if torch.rand(1) < 0.5: x = x.flip(3)
-                      sh = RES // 8; x = torch.roll(F.pad(x, (sh,) * 4, mode="reflect"), (int(torch.randint(-sh, sh + 1, ())), int(torch.randint(-sh, sh + 1, ()))), (2, 3))[:, :, sh:sh + RES, sh:sh + RES]
-                      out = cls(x); loss = F.cross_entropy(out, y, label_smoothing=0.1)
-                      oc.zero_grad(set_to_none=True); loss.backward(); oc.step(); sched.step()
-                      correct += (out.argmax(1) == y).sum().item()
-                  print(f"Klassifizierer Epoche {ep+1}/{CLS_EPOCHS}: Trefferquote {correct / (steps_ep * 128):.1%} | {elapsed():.0f} min", flush=True)
-              state["cls_done"] = True
-          cls.eval()
-          for p in cls.parameters(): p.requires_grad_(False)
-
-          # ---------------------------------------------------------------- 2) GAN-Training bis zum Zeitbudget
-          def save_ckpt():
-              torch.save({"g": g.state_dict(), "g_ema": g_ema.state_dict(), "d": dnet.state_dict(), "cls": cls.state_dict(),
-                          "og": og.state_dict(), "od": od.state_dict(), "state": state, "meta_classes": META["classes"],
-                          "width": WIDTH, "res": RES}, os.path.join(OUT, "ckpt.pt"))
-
-          t_start = time.time(); last_save = time.time(); step0 = state["step"]
-          while elapsed() < MINUTES:
-              xr, yr = batch_real(BATCH)
-              yf = Y[torch.multinomial(w_img, BATCH, replacement=True)]
-              z = torch.randn(BATCH, ZDIM)
-              xf = g(z, yf)
-              ld = F.relu(1 - dnet(diffaug(xr), yr)).mean() + F.relu(1 + dnet(diffaug(xf.detach()), yf)).mean()
-              od.zero_grad(set_to_none=True); ld.backward(); od.step()
-              lg_adv = -dnet(diffaug(xf), yf).mean()
-              lg_cls = F.cross_entropy(cls(xf), yf)
-              lg = lg_adv + LAMBDA_CLS * lg_cls
-              og.zero_grad(set_to_none=True); lg.backward(); og.step()
-              with torch.no_grad():
-                  beta = 0.999 if state["step"] > 2000 else 0.0
-                  for pe, p in zip(g_ema.parameters(), g.parameters()): pe.lerp_(p, 1 - beta)
-                  for be, b in zip(g_ema.buffers(), g.buffers()): be.copy_(b)
-              state["step"] += 1; state["seen"] += BATCH
-              if state["step"] % 100 == 0:
-                  sps = (state["step"] - step0) / (time.time() - t_start)
-                  print(f"Schritt {state['step']:,} | D {ld.item():.3f} | G {lg_adv.item():.3f} | erkennbar {lg_cls.item():.2f} | {sps:.2f} Schritte/s | {elapsed():.0f} min", flush=True)
-              if time.time() - last_save > 1800: save_ckpt(); last_save = time.time()
-
-          state["hours"] += (time.time() - t_start) / 3600; state["etappen"] += 1
-          save_ckpt()
-
-          # ---------------------------------------------------------------- 3) Export fuer die App (BatchNorm eingefaltet)
-          @torch.no_grad()
-          def export():
-              ge = g_ema; ge.eval(); tensors = []
-              # Generator-BN-Statistik mit EMA-Gewichten neu messen (wichtig fuer saubere Bilder)
-              for m in ge.modules():
-                  if isinstance(m, nn.BatchNorm2d): m.reset_running_stats(); m.momentum = None
-              ge.train()
-              for _ in range(40):
-                  y = Y[torch.multinomial(w_img, 256, replacement=True)]; ge(torch.randn(256, ZDIM), y)
-              ge.eval()
-              tensors.append(("g.fc.w", ge.fc.weight)); tensors.append(("g.fc.b", ge.fc.bias))
-              for k, cb in enumerate(ge.bn):
-                  inv = 1 / torch.sqrt(cb.bn.running_var + cb.bn.eps)
-                  tensors += [(f"g.bn{k}.scale", inv), (f"g.bn{k}.shift", -cb.bn.running_mean * inv),
-                              (f"g.bn{k}.cg", 1 + cb.g.weight), (f"g.bn{k}.cb", cb.b.weight)]
-              for k, up in enumerate(ge.up, 1):
-                  tensors += [(f"g.up{k}.w", up.weight), (f"g.up{k}.b", up.bias)]
-              tensors += [("g.out.w", ge.out.weight), ("g.out.b", ge.out.bias)]
-              for k, (c, b) in enumerate(zip(cls.convs, cls.bns)):
-                  s = b.weight / torch.sqrt(b.running_var + b.eps)
-                  tensors += [(f"c.conv{k}.w", c.weight * s.view(-1, 1, 1, 1)), (f"c.conv{k}.b", (c.bias - b.running_mean) * s + b.bias)]
-              tensors += [("c.fc.w", cls.fc.weight), ("c.fc.b", cls.fc.bias)]
-              meta = {"name": "GlasBild-GAN v3", "zdim": ZDIM, "res": RES, "width": WIDTH, "nup": ge.nup, "c0": ge.c0,
-                      "classes": META["classes"], "steps": state["step"], "seen": state["seen"], "hours": round(state["hours"], 2),
-                      "etappen": state["etappen"], "images": N, "params": nparams(ge), "params_d": nparams(dnet),
-                      "params_c": nparams(cls), "cls_strides": [1, 2, 1, 2, 1, 2], "tensors": []}
-              off = 0
-              with open(os.path.join(OUT, "model.bin"), "wb") as f:
-                  for name, t in tensors:
-                      a = t.detach().float().contiguous().numpy(); f.write(a.tobytes())
-                      meta["tensors"].append({"name": name, "shape": list(a.shape), "offset": off}); off += a.size
-              # Referenzwerte fuer den Test der JS-Engine
-              z = torch.randn(1, ZDIM, generator=torch.Generator().manual_seed(7)); y = torch.tensor([min(3, NC - 1)])
-              img = ge(z, y); ref = img[0].permute(1, 2, 0).flatten()
-              meta["test"] = {"z": z[0].tolist(), "label": int(y[0]), "out": ref[:64].tolist(), "logits": cls(img)[0][:8].tolist()}
-              with open(os.path.join(OUT, "model.json"), "w") as f: json.dump(meta, f)
-              # Vorschau: 12 Motive x 8 Bilder
-              pick = torch.linspace(0, NC - 1, 12).long()
-              yy = pick.repeat_interleave(8); im = ((ge(torch.randn(96, ZDIM), yy) + 1) * 127.5).clamp(0, 255).byte()
-              grid = im.view(12, 8, 3, RES, RES).permute(0, 3, 1, 4, 2).reshape(12 * RES, 8 * RES, 3).numpy()
-              from PIL import Image; Image.fromarray(grid).resize((8 * 96, 12 * 96), Image.NEAREST).save(os.path.join(OUT, "vorschau.png"))
-              print(f"Export: {meta['params']:,} Generator-Parameter, {off * 4 / 1e6:.1f} MB, Schritt {state['step']:,}", flush=True)
-          export()
-          GLASBILD_EOF
-      - name: "Trainieren (Etappe 3)"
-        run: python train.py
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ckpt-3
-          path: out/ckpt.pt
-          retention-days: 3
-      - uses: actions/upload-artifact@v4
-        with:
-          name: modell-etappe-3
-          path: |
-            out/model.json
-            out/model.bin
-            out/vorschau.png
-          retention-days: 14
-
-  train4:
-    name: "Training Etappe 4"
-    needs: [daten, train3]
-    if: ${{ !cancelled() && needs.daten.result == 'success' && needs.train3.result == 'success' && fromJSON(inputs.etappen || '4') >= 4 }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 355
-    env:
-      TRAIN_MINUTES: ${{ inputs.minuten || '320' }}
-      WIDTH: ${{ inputs.breite || '96' }}
-    steps:
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - name: PyTorch installieren
-        run: pip install torch --index-url https://download.pytorch.org/whl/cpu && pip install numpy pillow
-      - name: Trainingsdaten aus dem Cache holen
-        uses: actions/cache/restore@v4
-        with:
-          path: daten/data.npz
-          key: glasbild-daten-v3-32
-          fail-on-cache-miss: true
-      - name: Stand aus Etappe 3 holen
-        uses: actions/download-artifact@v4
-        with:
-          name: ckpt-3
-          path: ckpt_in
-      - name: Trainingsskript schreiben
-        run: |
-          cat > train.py <<'GLASBILD_EOF'
-          # GlasBild v3 – eigenes Bildmodell, trainiert von 0 auf echten Fotos (CIFAR-10, CIFAR-100, FairFace).
-          # Technik: klassen-konditioniertes GAN mit klassenabhaengiger BatchNorm im Generator, Projektions-Diskriminator
-          # mit Spektralnorm, Hinge-Loss, DiffAugment, EMA der Generator-Gewichte und einem mittrainierten Klassifizierer,
-          # der dem Generator beibringt, dass jedes Motiv eindeutig erkennbar sein muss.
-          # Laeuft in Etappen: setzt automatisch beim letzten Checkpoint fort.
-          import json, math, os, time
-          import numpy as np
-          import torch, torch.nn as nn, torch.nn.functional as F
-          from torch.nn.utils import spectral_norm as SN
-
-          T0 = time.time()
-          torch.set_num_threads(os.cpu_count() or 4)
-          MINUTES = float(os.environ.get("TRAIN_MINUTES", "320"))
-          WIDTH   = int(os.environ.get("WIDTH", "96"))
-          BATCH   = int(os.environ.get("BATCH", "128"))
-          DATA    = os.environ.get("DATA", "daten/data.npz")
-          CKPT_IN = os.environ.get("CKPT_IN", "ckpt_in/ckpt.pt")
-          OUT     = os.environ.get("OUT", "out")
-          CLS_EPOCHS = int(os.environ.get("CLS_EPOCHS", "6"))
-          LAMBDA_CLS = float(os.environ.get("LAMBDA_CLS", "0.15"))
-          ZDIM = 128
-          os.makedirs(OUT, exist_ok=True)
-          elapsed = lambda: (time.time() - T0) / 60
-
-          # ---------------------------------------------------------------- Daten
-          d = np.load(DATA, allow_pickle=False)
-          X = torch.from_numpy(d["x"])                     # uint8 [N,R,R,3]
-          Y = torch.from_numpy(d["y"].astype(np.int64))
-          META = json.loads(str(d["meta"]))
-          NC, RES, N = len(META["classes"]), X.shape[1], X.shape[0]
-          counts = torch.bincount(Y, minlength=NC).float()
-          w_img = (1.0 / counts.clamp(min=1).sqrt())[Y]    # sanfter Klassenausgleich
-          w_img = w_img / w_img.sum()
-          print(f"{N:,} Bilder, {NC} Motive, {RES}x{RES} px", flush=True)
-
-          def batch_real(B):
-              idx = torch.multinomial(w_img, B, replacement=True)
-              x = X[idx].permute(0, 3, 1, 2).float() / 127.5 - 1
-              flip = torch.rand(B) < 0.5
-              x[flip] = x[flip].flip(3)
-              return x, Y[idx]
-
-          # ---------------------------------------------------------------- DiffAugment (Zhao et al. 2020)
-          def diffaug(x):
-              B = x.shape[0]
-              x = x + (torch.rand(B, 1, 1, 1) - 0.5)
-              m = x.mean(1, keepdim=True); x = (x - m) * (torch.rand(B, 1, 1, 1) * 2) + m
-              m = x.mean([1, 2, 3], keepdim=True); x = (x - m) * (torch.rand(B, 1, 1, 1) + 0.5) + m
-              s = RES // 8                                                    # Verschiebung um bis zu 1/8
-              p = F.pad(x, (s, s, s, s))
-              ox = torch.randint(0, 2 * s + 1, (B,)); oy = torch.randint(0, 2 * s + 1, (B,))
-              ar = torch.arange(RES)
-              x = torch.stack([p[i, :, oy[i]:oy[i] + RES, ox[i]:ox[i] + RES] for i in range(B)])
-              c = RES // 2                                                    # Cutout halber Groesse
-              cy = torch.randint(0, RES + 1 - c, (B, 1, 1)); cx = torch.randint(0, RES + 1 - c, (B, 1, 1))
-              yy = ar.view(1, RES, 1); xx = ar.view(1, 1, RES)
-              mask = ~((yy >= cy) & (yy < cy + c) & (xx >= cx) & (xx < cx + c))
-              return x * mask.unsqueeze(1).float()
-
-          # ---------------------------------------------------------------- Netze
-          class CBN(nn.Module):
-              """BatchNorm ohne eigene Skalierung; Skalierung/Verschiebung kommt pro Motiv aus einer Tabelle."""
-              def __init__(s, c):
-                  super().__init__()
-                  s.bn = nn.BatchNorm2d(c, affine=False)
-                  s.g = nn.Embedding(NC, c); s.b = nn.Embedding(NC, c)
-                  nn.init.zeros_(s.g.weight); nn.init.zeros_(s.b.weight)
-              def forward(s, x, y):
-                  return s.bn(x) * (1 + s.g(y))[:, :, None, None] + s.b(y)[:, :, None, None]
-
-          class G(nn.Module):
-              def __init__(s, w):
-                  super().__init__()
-                  s.nup = int(math.log2(RES // 4)); c = w * 2 ** (s.nup - 1); s.c0 = c
-                  s.fc = nn.Linear(ZDIM + NC, 16 * c); s.bn = nn.ModuleList([CBN(c)]); s.up = nn.ModuleList()
-                  for _ in range(s.nup):
-                      s.up.append(nn.ConvTranspose2d(c, c // 2, 4, 2, 1)); s.bn.append(CBN(c // 2)); c //= 2
-                  s.out = nn.Conv2d(c, 3, 3, 1, 1)
-              def forward(s, z, y):
-                  h = s.fc(torch.cat([z, F.one_hot(y, NC).float()], 1)).view(-1, s.c0, 4, 4)
-                  h = F.relu(s.bn[0](h, y))
-                  for k, up in enumerate(s.up):
-                      h = F.relu(s.bn[k + 1](up(h), y))
-                  return torch.tanh(s.out(h))
-
-          class D(nn.Module):
-              def __init__(s, w):
-                  super().__init__()
-                  L, c, ci = [], w, 3
-                  for k in range(int(math.log2(RES // 4))):
-                      L += [SN(nn.Conv2d(ci, c, 3, 1, 1)), SN(nn.Conv2d(c, c, 4, 2, 1))]; ci = c; c *= 2
-                  s.convs = nn.ModuleList(L)
-                  s.lin = SN(nn.Linear(ci, 1)); s.emb = SN(nn.Embedding(NC, ci))
-              def forward(s, x, y):
-                  h = x
-                  for c in s.convs: h = F.leaky_relu(c(h), 0.1)
-                  h = h.sum([2, 3])
-                  return s.lin(h).squeeze(1) + (s.emb(y) * h).sum(1)
-
-          class C(nn.Module):
-              """Kleiner Klassifizierer: lernt, welches Motiv auf einem Bild ist (auch in der App zum Pruefen)."""
-              def __init__(s):
-                  super().__init__()
-                  chans = [(3, 32, 1), (32, 64, 2), (64, 64, 1), (64, 128, 2), (128, 128, 1), (128, 256, 2)]
-                  s.convs = nn.ModuleList([nn.Conv2d(a, b, 3, st, 1) for a, b, st in chans])
-                  s.bns = nn.ModuleList([nn.BatchNorm2d(b) for _, b, _ in chans])
-                  s.fc = nn.Linear(256, NC)
-              def forward(s, x):
-                  h = x
-                  for c, b in zip(s.convs, s.bns): h = F.relu(b(c(h)))
-                  return s.fc(h.mean([2, 3]))
-
-          def nparams(m): return sum(p.numel() for p in m.parameters())
-
-          # ---------------------------------------------------------------- Checkpoint laden oder bei 0 anfangen
-          g, dnet, cls = G(WIDTH), D(WIDTH), C()
-          g_ema = G(WIDTH); g_ema.load_state_dict(g.state_dict())
-          for p in g_ema.parameters(): p.requires_grad_(False)
-          og = torch.optim.Adam(g.parameters(), 1e-4, betas=(0.0, 0.999))
-          od = torch.optim.Adam(dnet.parameters(), 4e-4, betas=(0.0, 0.999))
-          state = {"step": 0, "seen": 0, "cls_done": False, "hours": 0.0, "etappen": 0}
-          if os.path.exists(CKPT_IN):
-              ck = torch.load(CKPT_IN, map_location="cpu", weights_only=False)
-              same = ck.get("meta_classes") == META["classes"] and ck.get("width") == WIDTH and ck.get("res") == RES
-              if same:
-                  g.load_state_dict(ck["g"]); g_ema.load_state_dict(ck["g_ema"]); dnet.load_state_dict(ck["d"])
-                  cls.load_state_dict(ck["cls"]); og.load_state_dict(ck["og"]); od.load_state_dict(ck["od"]); state = ck["state"]
-                  print(f"Fortsetzung bei Schritt {state['step']:,} ({state['hours']:.1f} h bisher)", flush=True)
-              else:
-                  print("::warning::Checkpoint passt nicht (andere Motive/Groesse) – Neustart bei 0", flush=True)
-          else:
-              print("Kein Checkpoint – Start bei 0 mit zufaelligen Gewichten", flush=True)
-          print(f"Parameter: Generator {nparams(g):,} | Diskriminator {nparams(dnet):,} | Klassifizierer {nparams(cls):,}", flush=True)
-
-          # ---------------------------------------------------------------- 1) Klassifizierer (nur beim allerersten Mal)
-          if not state["cls_done"]:
-              oc = torch.optim.SGD(cls.parameters(), 0.05, momentum=0.9, weight_decay=5e-4, nesterov=True)
-              steps_ep = N // 128; total = CLS_EPOCHS * steps_ep
-              sched = torch.optim.lr_scheduler.OneCycleLR(oc, 0.1, total_steps=total)
-              cls.train(); t = 0
-              for ep in range(CLS_EPOCHS):
-                  perm = torch.randperm(N); correct = 0
-                  for i in range(steps_ep):
-                      idx = perm[i * 128:(i + 1) * 128]
-                      x = X[idx].permute(0, 3, 1, 2).float() / 127.5 - 1; y = Y[idx]
-                      if torch.rand(1) < 0.5: x = x.flip(3)
-                      sh = RES // 8; x = torch.roll(F.pad(x, (sh,) * 4, mode="reflect"), (int(torch.randint(-sh, sh + 1, ())), int(torch.randint(-sh, sh + 1, ()))), (2, 3))[:, :, sh:sh + RES, sh:sh + RES]
-                      out = cls(x); loss = F.cross_entropy(out, y, label_smoothing=0.1)
-                      oc.zero_grad(set_to_none=True); loss.backward(); oc.step(); sched.step()
-                      correct += (out.argmax(1) == y).sum().item()
-                  print(f"Klassifizierer Epoche {ep+1}/{CLS_EPOCHS}: Trefferquote {correct / (steps_ep * 128):.1%} | {elapsed():.0f} min", flush=True)
-              state["cls_done"] = True
-          cls.eval()
-          for p in cls.parameters(): p.requires_grad_(False)
-
-          # ---------------------------------------------------------------- 2) GAN-Training bis zum Zeitbudget
-          def save_ckpt():
-              torch.save({"g": g.state_dict(), "g_ema": g_ema.state_dict(), "d": dnet.state_dict(), "cls": cls.state_dict(),
-                          "og": og.state_dict(), "od": od.state_dict(), "state": state, "meta_classes": META["classes"],
-                          "width": WIDTH, "res": RES}, os.path.join(OUT, "ckpt.pt"))
-
-          t_start = time.time(); last_save = time.time(); step0 = state["step"]
-          while elapsed() < MINUTES:
-              xr, yr = batch_real(BATCH)
-              yf = Y[torch.multinomial(w_img, BATCH, replacement=True)]
-              z = torch.randn(BATCH, ZDIM)
-              xf = g(z, yf)
-              ld = F.relu(1 - dnet(diffaug(xr), yr)).mean() + F.relu(1 + dnet(diffaug(xf.detach()), yf)).mean()
-              od.zero_grad(set_to_none=True); ld.backward(); od.step()
-              lg_adv = -dnet(diffaug(xf), yf).mean()
-              lg_cls = F.cross_entropy(cls(xf), yf)
-              lg = lg_adv + LAMBDA_CLS * lg_cls
-              og.zero_grad(set_to_none=True); lg.backward(); og.step()
-              with torch.no_grad():
-                  beta = 0.999 if state["step"] > 2000 else 0.0
-                  for pe, p in zip(g_ema.parameters(), g.parameters()): pe.lerp_(p, 1 - beta)
-                  for be, b in zip(g_ema.buffers(), g.buffers()): be.copy_(b)
-              state["step"] += 1; state["seen"] += BATCH
-              if state["step"] % 100 == 0:
-                  sps = (state["step"] - step0) / (time.time() - t_start)
-                  print(f"Schritt {state['step']:,} | D {ld.item():.3f} | G {lg_adv.item():.3f} | erkennbar {lg_cls.item():.2f} | {sps:.2f} Schritte/s | {elapsed():.0f} min", flush=True)
-              if time.time() - last_save > 1800: save_ckpt(); last_save = time.time()
-
-          state["hours"] += (time.time() - t_start) / 3600; state["etappen"] += 1
-          save_ckpt()
-
-          # ---------------------------------------------------------------- 3) Export fuer die App (BatchNorm eingefaltet)
-          @torch.no_grad()
-          def export():
-              ge = g_ema; ge.eval(); tensors = []
-              # Generator-BN-Statistik mit EMA-Gewichten neu messen (wichtig fuer saubere Bilder)
-              for m in ge.modules():
-                  if isinstance(m, nn.BatchNorm2d): m.reset_running_stats(); m.momentum = None
-              ge.train()
-              for _ in range(40):
-                  y = Y[torch.multinomial(w_img, 256, replacement=True)]; ge(torch.randn(256, ZDIM), y)
-              ge.eval()
-              tensors.append(("g.fc.w", ge.fc.weight)); tensors.append(("g.fc.b", ge.fc.bias))
-              for k, cb in enumerate(ge.bn):
-                  inv = 1 / torch.sqrt(cb.bn.running_var + cb.bn.eps)
-                  tensors += [(f"g.bn{k}.scale", inv), (f"g.bn{k}.shift", -cb.bn.running_mean * inv),
-                              (f"g.bn{k}.cg", 1 + cb.g.weight), (f"g.bn{k}.cb", cb.b.weight)]
-              for k, up in enumerate(ge.up, 1):
-                  tensors += [(f"g.up{k}.w", up.weight), (f"g.up{k}.b", up.bias)]
-              tensors += [("g.out.w", ge.out.weight), ("g.out.b", ge.out.bias)]
-              for k, (c, b) in enumerate(zip(cls.convs, cls.bns)):
-                  s = b.weight / torch.sqrt(b.running_var + b.eps)
-                  tensors += [(f"c.conv{k}.w", c.weight * s.view(-1, 1, 1, 1)), (f"c.conv{k}.b", (c.bias - b.running_mean) * s + b.bias)]
-              tensors += [("c.fc.w", cls.fc.weight), ("c.fc.b", cls.fc.bias)]
-              meta = {"name": "GlasBild-GAN v3", "zdim": ZDIM, "res": RES, "width": WIDTH, "nup": ge.nup, "c0": ge.c0,
-                      "classes": META["classes"], "steps": state["step"], "seen": state["seen"], "hours": round(state["hours"], 2),
-                      "etappen": state["etappen"], "images": N, "params": nparams(ge), "params_d": nparams(dnet),
-                      "params_c": nparams(cls), "cls_strides": [1, 2, 1, 2, 1, 2], "tensors": []}
-              off = 0
-              with open(os.path.join(OUT, "model.bin"), "wb") as f:
-                  for name, t in tensors:
-                      a = t.detach().float().contiguous().numpy(); f.write(a.tobytes())
-                      meta["tensors"].append({"name": name, "shape": list(a.shape), "offset": off}); off += a.size
-              # Referenzwerte fuer den Test der JS-Engine
-              z = torch.randn(1, ZDIM, generator=torch.Generator().manual_seed(7)); y = torch.tensor([min(3, NC - 1)])
-              img = ge(z, y); ref = img[0].permute(1, 2, 0).flatten()
-              meta["test"] = {"z": z[0].tolist(), "label": int(y[0]), "out": ref[:64].tolist(), "logits": cls(img)[0][:8].tolist()}
-              with open(os.path.join(OUT, "model.json"), "w") as f: json.dump(meta, f)
-              # Vorschau: 12 Motive x 8 Bilder
-              pick = torch.linspace(0, NC - 1, 12).long()
-              yy = pick.repeat_interleave(8); im = ((ge(torch.randn(96, ZDIM), yy) + 1) * 127.5).clamp(0, 255).byte()
-              grid = im.view(12, 8, 3, RES, RES).permute(0, 3, 1, 4, 2).reshape(12 * RES, 8 * RES, 3).numpy()
-              from PIL import Image; Image.fromarray(grid).resize((8 * 96, 12 * 96), Image.NEAREST).save(os.path.join(OUT, "vorschau.png"))
-              print(f"Export: {meta['params']:,} Generator-Parameter, {off * 4 / 1e6:.1f} MB, Schritt {state['step']:,}", flush=True)
-          export()
-          GLASBILD_EOF
-      - name: "Trainieren (Etappe 4)"
-        run: python train.py
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ckpt-4
-          path: out/ckpt.pt
-          retention-days: 3
-      - uses: actions/upload-artifact@v4
-        with:
-          name: modell-etappe-4
-          path: |
-            out/model.json
-            out/model.bin
-            out/vorschau.png
-          retention-days: 14
-
   app:
-    name: GlasBild-App bauen
-    needs: [train1, train2, train3, train4]
-    if: ${{ !cancelled() && needs.train1.result == 'success' }}
+    name: GlasMensch-App bauen
     runs-on: ubuntu-latest
     steps:
       - uses: actions/setup-node@v4
@@ -1342,50 +28,34 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - name: Neuestes Modell holen
-        uses: actions/download-artifact@v4
-        with:
-          pattern: modell-etappe-*
-          path: modelle
-      - name: Neuesten Checkpoint holen
-        uses: actions/download-artifact@v4
-        with:
-          pattern: ckpt-*
-          path: ckpts
-      - name: Neueste Etappe auswählen
-        run: |
-          LAST=$(ls modelle | sed 's/modell-etappe-//' | sort -n | tail -1)
-          echo "Neueste Etappe: $LAST"
-          mkdir -p www/model final
-          cp modelle/modell-etappe-$LAST/model.json modelle/modell-etappe-$LAST/model.bin www/model/
-          cp modelle/modell-etappe-$LAST/vorschau.png final/
-          cp ckpts/ckpt-$LAST/ckpt.pt final/ckpt.pt
+
       - name: App-Dateien schreiben
         run: |
-          cat > www/index.html <<'GLASBILD_EOF'
+          mkdir -p www
+          cat > www/index.html <<'GLASMENSCH_EOF'
           <!doctype html>
           <html lang="de">
           <head>
           <meta charset="utf-8">
           <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
           <meta name="theme-color" content="#0b0f1e">
-          <title>GlasBild</title>
+          <title>GlasMensch</title>
           <link rel="stylesheet" href="style.css">
           </head>
           <body>
           <div class="bg" aria-hidden="true"><i class="b1"></i><i class="b2"></i><i class="b3"></i><i class="b4"></i></div>
 
           <header class="glass top">
-            <div class="logo"><span class="dot"></span><b>GlasBild</b></div>
-            <button class="pill" id="infoBtn" type="button"><span class="tdot"></span><span id="status">Lädt …</span></button>
+            <div class="logo"><span class="dot"></span><b>GlasMensch</b></div>
+            <button class="pill" id="trainOpen" type="button"><span class="tdot"></span><span id="status">Lädt …</span></button>
           </header>
 
           <main id="chat">
             <div class="msg ai">
               <div class="glass bubble">
-                Hallo! Ich bin ein <b>eigenes neuronales Netz</b>, von 0 auf echten Fotos trainiert – ich rechne alles hier auf deinem Handy, ohne Server und ohne API-Key.
-                Ich kenne <b id="nMotive">viele</b> Motive: Tiere, Fahrzeuge, Pflanzen, Gegenstände, Landschaften und Gesichter von Menschen verschiedener Herkunft.
-                Sag mir, was du sehen willst, z. B. <i>„ein schwarzer Mann“</i>, <i>„eine chinesische Frau“</i>, <i>„ein Löwe“</i> oder <i>„ein Motorrad“</i>.
+                Hallo! Ich bin <b>GlasMensch</b>, ein eigenes neuronales Netz, das nur Menschen malt – und das <b>direkt auf deinem Handy</b> lernt.
+                Tippe oben rechts auf den Status und dann auf <b>Start</b>: Ich hole mir laufend Fotos von Menschen aus frei nutzbaren Datensätzen und trainiere damit, bis du Stopp sagst.
+                Danach kannst du hier Bilder erzeugen, z. B. <i>„ein schwarzer Mann“</i>, <i>„eine asiatische Frau“</i> oder <i>„eine Person im Anzug“</i>.
                 <div class="chips" id="chips"></div>
               </div>
             </div>
@@ -1396,7 +66,7 @@ jobs:
               <button type="button" class="icon" id="optBtn" title="Parameter" aria-label="Parameter">
                 <svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
               </button>
-              <textarea id="prompt" rows="1" placeholder="Beschreibe ein Bild …"></textarea>
+              <textarea id="prompt" rows="1" placeholder="Welchen Menschen soll ich malen?"></textarea>
               <button type="submit" class="icon send" id="send" aria-label="Senden">
                 <svg viewBox="0 0 24 24" class="i-send"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
                 <svg viewBox="0 0 24 24" class="i-stop"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>
@@ -1405,27 +75,65 @@ jobs:
           </footer>
 
           <div class="sheet-bg" id="sheetBg"></div>
+          <section class="glass sheet" id="trainSheet" aria-label="Training">
+            <div class="grab"></div>
+            <h2>Training auf deinem Handy<button class="x" type="button" aria-label="Schließen">✕</button></h2>
+            <div class="row"><button class="btn primary" id="trainBtn" type="button">Start</button></div>
+            <div class="stats">
+              <div><b id="sDl">0</b><span>Fotos geladen</span></div>
+              <div><b id="sDlRate">–</b><span>Fotos/s</span></div>
+              <div><b id="sBuf">0</b><span>im Speicher</span></div>
+              <div><b id="sStep">0</b><span>Trainingsschritte</span></div>
+              <div><b id="sSpeed">–</b><span>Schritte/s</span></div>
+              <div><b id="sSeen">0</b><span>Bilder gelernt</span></div>
+              <div><b id="sD">–</b><span>D-Loss</span></div>
+              <div><b id="sG">–</b><span>G-Loss</span></div>
+              <div><b id="sParams">–</b><span>Parameter</span></div>
+            </div>
+            <div class="label">Live-Vorschau des Generators (128×128, unbearbeitete Pixel)</div>
+            <canvas id="preview" width="1024" height="256"></canvas>
+            <div class="label">Zuletzt geladene Trainingsfotos</div>
+            <canvas id="incoming" width="1024" height="128"></canvas>
+            <p class="note err" id="dlErr"></p>
+            <div class="label">Bildquellen</div>
+            <div id="sources" class="sources"></div>
+            <div class="grid">
+              <label>Fotos pro Sekunde laden<input type="range" id="dlRate" min="1" max="20" value="8"><output></output></label>
+              <label>Batchgröße (mehr = GPU stärker ausgelastet)
+                <select id="batch"><option>8</option><option selected>16</option><option>32</option><option>64</option></select></label>
+              <label>Lernrate
+                <select id="lr"><option value="0.0001">0.0001</option><option value="0.0002" selected>0.0002</option><option value="0.0003">0.0003</option></select></label>
+              <label>Modellgröße (gilt bei „Neu bei 0“)
+                <select id="width"><option value="16">klein · 1,3 Mio.</option><option value="32" selected>mittel · 4 Mio.</option><option value="64">groß · 13,6 Mio.</option></select></label>
+              <label>Automatisch speichern
+                <select id="saveEvery"><option value="100">alle 100 Schritte</option><option value="250" selected>alle 250 Schritte</option><option value="1000">alle 1000 Schritte</option></select></label>
+              <label>Eigene Fotos als
+                <select id="ownClass"><option value="face">Gesicht (Porträt)</option><option value="person">Ganze Person</option></select></label>
+            </div>
+            <div class="row"><button class="btn" id="ownBtn" type="button">Eigene Fotos hinzufügen</button></div>
+            <div class="row">
+              <button class="btn" id="exportBtn" type="button">Modell herunterladen</button>
+              <button class="btn" id="importBtn" type="button">Modell laden</button>
+            </div>
+            <div class="row"><button class="btn danger" id="resetBtn" type="button">Neu bei 0 anfangen</button></div>
+            <input type="file" id="ownFiles" accept="image/*" multiple hidden>
+            <input type="file" id="importFile" hidden>
+            <p class="note" id="trainInfo"></p>
+          </section>
+
           <section class="glass sheet" id="sheet" aria-label="Parameter">
             <div class="grab"></div>
             <h2>Parameter<button class="x" type="button" aria-label="Schließen">✕</button></h2>
             <div class="grid">
               <label>Bilder pro Durchgang (n)<input type="range" id="n" min="1" max="10" value="4"><output></output></label>
-              <label>Größe (size)
-                <select id="size"><option>256x256</option><option selected>512x512</option><option>1024x1024</option><option>1024x1536</option><option>1536x1024</option></select></label>
-              <label>Qualität (quality)
-                <select id="quality"><option value="auto" selected>auto</option><option>low</option><option>medium</option><option>high</option></select></label>
-              <label>Stil (style)
-                <select id="style"><option value="vivid" selected>vivid</option><option value="natural">natural</option></select></label>
-              <label>Hintergrund (background)
-                <select id="background"><option selected>auto</option><option>opaque</option><option>transparent</option></select></label>
+              <label>Anzeigegröße (size)
+                <select id="size"><option>128x128</option><option>256x256</option><option>512x512</option><option selected>1024x1024</option></select></label>
               <label>Format (output_format)
-                <select id="format"><option selected>png</option><option>jpeg</option><option>webp</option></select></label>
-              <label>Kompression (output_compression)<input type="range" id="compression" min="0" max="100" value="90"><output></output></label>
+                <select id="format"><option selected>png</option><option>webp</option><option>jpeg</option></select></label>
               <label>Seed (leer = zufällig)<input type="number" id="seed" placeholder="zufällig"></label>
-              <label>Truncation (Kreativität)<input type="range" id="trunc" min="0.2" max="3" step="0.1" value="1.2"><output></output></label>
+              <label>Truncation (Kreativität)<input type="range" id="trunc" min="0.2" max="3" step="0.1" value="1.0"><output></output></label>
               <label>Bilder pro Sekunde<input type="range" id="rate" min="1" max="30" value="8"><output></output></label>
-              <label>Erkennbarkeit: Versuche pro Bild<input type="range" id="tries" min="1" max="8" value="4"><output></output></label>
-              <label>Mindest-Sicherheit in %<input type="range" id="minConf" min="0" max="95" step="5" value="50"><output></output></label>
+              <label class="switch"><input type="checkbox" id="smooth"><span></span>Weichzeichnen beim Vergrößern (aus = echte Pixel)</label>
               <label class="switch"><input type="checkbox" id="auto" checked><span></span>Auto-Stream (läuft weiter bis Stopp)</label>
             </div>
             <p class="note" id="modelInfo"></p>
@@ -1433,11 +141,13 @@ jobs:
 
           <div class="lightbox" id="lightbox"><img id="lbImg" alt=""><div class="glass lb-bar"><span id="lbInfo"></span><button type="button" id="lbDl">Speichern</button></div></div>
 
+          <script src="tf.min.js"></script>
+          <script src="model.js"></script>
           <script src="app.js"></script>
           </body>
           </html>
-          GLASBILD_EOF
-          cat > www/style.css <<'GLASBILD_EOF'
+          GLASMENSCH_EOF
+          cat > www/style.css <<'GLASMENSCH_EOF'
           :root {
             --bg: #0b0f1e; --text: #f4f6ff; --muted: rgba(244,246,255,.62);
             --glass: rgba(255,255,255,.10); --glass-strong: rgba(255,255,255,.16);
@@ -1563,362 +273,594 @@ jobs:
           .note.err { color: #ff8fa3; min-height: 0; margin: 0 0 10px; }
           .note.err:empty { display: none; }
           .toast { position: fixed; left: 50%; top: max(80px, calc(env(safe-area-inset-top) + 70px)); transform: translateX(-50%); z-index: 20; padding: 10px 16px; border-radius: 999px; font-size: 14px; animation: pop .3s; }
-          GLASBILD_EOF
-          cat > www/engine.js <<'GLASBILD_EOF'
-          // GlasBild-Engine v3: fuehrt Generator und Klassifizierer komplett lokal aus (kein Server, kein API-Key).
-          // Interne Anordnung: HWC (Hoehe, Breite, Kanal).
+          .sources { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
+          .src { display: flex; gap: 10px; align-items: flex-start; background: var(--glass); border-radius: 16px; padding: 10px 12px; box-shadow: inset 0 1px 0 var(--edge); font-size: 13.5px; }
+          .src input { margin-top: 3px; accent-color: var(--accent); width: 18px; height: 18px; flex: none; }
+          .src small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+          .src .ok { color: #31e0c2; } .src .bad { color: #ff8fa3; }
+          #incoming { height: auto; }
+          .px .imgs img, .px #lbImg { image-rendering: pixelated; }
+          .lb-bar { max-width: calc(100vw - 32px); }
+          #lbInfo { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+          GLASMENSCH_EOF
+          cat > www/model.js <<'GLASMENSCH_EOF'
+          // GlasMensch-Modell: klassen-konditioniertes GAN, das IN DER APP von 0 trainiert wird (TensorFlow.js auf dem Grafikchip).
+          // Generator: Zufallsvektor z(128) + Kategorie -> 4x4 -> ... -> 128x128 Farbbild. Diskriminator mit Projektion (echt/erzeugt).
           (function (root) {
-            function Engine(meta, buf) {
-              const all = new Float32Array(buf), T = {};
-              for (const t of meta.tensors) {
-                const n = t.shape.reduce((a, b) => a * b, 1);
-                T[t.name] = { d: all.subarray(t.offset, t.offset + n), s: t.shape };
+            const ZDIM = 128;
+
+            function GlasModel(width, res, nc) {
+              res = res || 128; nc = nc || 1;
+              this.cfg = { width, res, nc, step: 0, seen: 0, downloaded: 0, classCount: new Array(nc).fill(0), created: Date.now() };
+              this.v = {}; this.ema = {}; this.rs = {};
+              const w = width, v = this.v, nUp = Math.log2(res / 4);
+              const N = (shape, std = 0.02) => tf.variable(tf.randomNormal(shape, 0, std));
+              const Z = (n) => tf.variable(tf.zeros([n])), O = (n) => tf.variable(tf.ones([n]));
+              let c = w * 2 ** (nUp - 1);
+              this.gCh = [c];
+              v["g.fc.w"] = N([ZDIM + nc, 16 * c]); v["g.fc.b"] = Z(16 * c); v["g.bn0.g"] = O(c); v["g.bn0.b"] = Z(c);
+              for (let k = 1; k <= nUp; k++) {
+                const co = Math.max(8, c / 2);
+                v[`g.up${k}.w`] = N([4, 4, co, c]); v[`g.up${k}.b`] = Z(co); v[`g.bn${k}.g`] = O(co); v[`g.bn${k}.b`] = Z(co);
+                c = co; this.gCh.push(c);
               }
-              this.meta = meta; this.zdim = meta.zdim; this.nc = meta.classes.length; this.res = meta.res;
-              const C0 = meta.c0, fw = T["g.fc.w"];
-              this.fcW = fw.d; this.fcB = T["g.fc.b"].d; this.fin = fw.s[1]; this.fout = fw.s[0]; this.C0 = C0;
-              this.fcMap = new Int32Array(this.fout);
-              for (let c = 0; c < C0; c++) for (let p = 0; p < 16; p++) this.fcMap[c * 16 + p] = p * C0 + c;
-              this.bn = [];
-              for (let k = 0; k <= meta.nup; k++)
-                this.bn.push({ scale: T[`g.bn${k}.scale`].d, shift: T[`g.bn${k}.shift`].d, cg: T[`g.bn${k}.cg`].d, cb: T[`g.bn${k}.cb`].d, c: T[`g.bn${k}.scale`].s[0] });
-              this.ups = [];
-              for (let k = 1; k <= meta.nup; k++) {
-                const w = T[`g.up${k}.w`], [ci, co] = w.s, r = new Float32Array(w.d.length);
-                for (let i = 0; i < ci; i++) for (let o = 0; o < co; o++) for (let ky = 0; ky < 4; ky++) for (let kx = 0; kx < 4; kx++)
-                  r[((i * 4 + ky) * 4 + kx) * co + o] = w.d[((i * co + o) * 4 + ky) * 4 + kx];
-                this.ups.push({ w: r, b: T[`g.up${k}.b`].d, ci, co });
+              v["g.out.w"] = N([3, 3, c, 3]); v["g.out.b"] = Z(3);
+              let ci = 3; c = Math.max(8, w / 2);
+              this.dCh = [];
+              for (let k = 1; k <= nUp; k++) {
+                v[`d.c${k}.w`] = N([4, 4, ci, c]); v[`d.c${k}.b`] = Z(c);
+                if (k > 1) { v[`d.bn${k}.g`] = O(c); v[`d.bn${k}.b`] = Z(c); }
+                this.dCh.push(c); ci = c; c = Math.min(c * 2, w * 16);
               }
-              this.gout = conv3(T["g.out.w"], T["g.out.b"], 1);
-              this.cconv = meta.cls_strides.map((s, k) => conv3(T[`c.conv${k}.w`], T[`c.conv${k}.b`], s));
-              this.cfcW = T["c.fc.w"].d; this.cfcB = T["c.fc.b"].d; this.cfin = T["c.fc.w"].s[1];
-            }
-            // Conv 3x3 Gewicht (Cout, Cin, 3, 3) -> [ky][kx][Cin][Cout]
-            function conv3(wt, bt, stride) {
-              const [co, ci] = wt.s, r = new Float32Array(wt.d.length);
-              for (let o = 0; o < co; o++) for (let i = 0; i < ci; i++) for (let ky = 0; ky < 3; ky++) for (let kx = 0; kx < 3; kx++)
-                r[((ky * 3 + kx) * ci + i) * co + o] = wt.d[((o * ci + i) * 3 + ky) * 3 + kx];
-              return { w: r, b: bt.d, ci, co, stride };
+              v["d.lin.w"] = N([ci, 1]); v["d.lin.b"] = Z(1); v["d.emb"] = N([nc, ci]);
+              for (const k in v) if (k.startsWith("g.")) this.ema[k] = tf.variable(v[k].clone(), false);
+              this.gCh.forEach((ch, k) => { this.rs[`bn${k}.m`] = tf.variable(tf.zeros([ch]), false); this.rs[`bn${k}.v`] = tf.variable(tf.ones([ch]), false); });
+              this.nUp = nUp;
+              this.gVars = Object.keys(v).filter(k => k.startsWith("g.")).map(k => v[k]);
+              this.dVars = Object.keys(v).filter(k => k.startsWith("d.")).map(k => v[k]);
+              this.makeOpt();
             }
 
-            Engine.prototype.convT = function (x, H, L) {
-              const { w, b, ci, co } = L, H2 = H * 2, y = new Float32Array(H2 * H2 * co);
-              for (let p = 0; p < H2 * H2; p++) y.set(b, p * co);
-              for (let iy = 0; iy < H; iy++) for (let ix = 0; ix < H; ix++) {
-                const xb = (iy * H + ix) * ci;
-                for (let ky = 0; ky < 4; ky++) {
-                  const oy = iy * 2 - 1 + ky; if (oy < 0 || oy >= H2) continue;
-                  for (let kx = 0; kx < 4; kx++) {
-                    const ox = ix * 2 - 1 + kx; if (ox < 0 || ox >= H2) continue;
-                    const yb = (oy * H2 + ox) * co, kk = (ky * 4 + kx) * co;
-                    for (let i = 0; i < ci; i++) {
-                      const v = x[xb + i]; if (v === 0) continue;
-                      const wb = i * 16 * co + kk;
-                      for (let o = 0; o < co; o++) y[yb + o] += v * w[wb + o];
-                    }
-                  }
+            GlasModel.prototype.makeOpt = function (lr = 2e-4) {
+              if (this.optG) { this.optG.dispose(); this.optD.dispose(); }
+              this.optG = tf.train.adam(lr, 0.5, 0.999); this.optD = tf.train.adam(lr * 2, 0.5, 0.999);
+            };
+            GlasModel.prototype.params = function (prefix = "g.") {
+              return Object.keys(this.v).filter(k => k.startsWith(prefix)).reduce((s, k) => s + this.v[k].size, 0);
+            };
+
+            function bn(x, g, b, mode, name, stats, rs) {
+              let mean, variance;
+              if (mode === "train") {
+                const m = tf.moments(x, [0, 1, 2]); mean = m.mean; variance = m.variance;
+                if (stats && name) stats.push([name, tf.keep(mean), tf.keep(variance)]);
+              } else { mean = rs[name + ".m"]; variance = rs[name + ".v"]; }
+              return tf.batchNorm(x, mean, variance, b, g, 1e-5);
+            }
+
+            GlasModel.prototype.G = function (z, y1h, W, mode, stats) {
+              const B = z.shape[0], rs = this.rs;
+              let h = tf.add(tf.matMul(tf.concat([z, y1h], 1), W["g.fc.w"]), W["g.fc.b"]).reshape([B, 4, 4, this.gCh[0]]);
+              h = tf.relu(bn(h, W["g.bn0.g"], W["g.bn0.b"], mode, "bn0", stats, rs));
+              let hw = 4;
+              for (let k = 1; k <= this.nUp; k++) {
+                hw *= 2;
+                h = tf.add(tf.conv2dTranspose(h, W[`g.up${k}.w`], [B, hw, hw, this.gCh[k]], 2, "same"), W[`g.up${k}.b`]);
+                h = tf.relu(bn(h, W[`g.bn${k}.g`], W[`g.bn${k}.b`], mode, "bn" + k, stats, rs));
+              }
+              return tf.tanh(tf.add(tf.conv2d(h, W["g.out.w"], 1, "same"), W["g.out.b"]));
+            };
+
+            GlasModel.prototype.D = function (x, y1h) {
+              const v = this.v; let h = x;
+              for (let k = 1; k <= this.nUp; k++) {
+                h = tf.add(tf.conv2d(h, v[`d.c${k}.w`], 2, "same"), v[`d.c${k}.b`]);
+                if (k > 1) h = bn(h, v[`d.bn${k}.g`], v[`d.bn${k}.b`], "train");
+                h = tf.leakyRelu(h, 0.2);
+              }
+              h = tf.mean(h, [1, 2]);
+              const proj = tf.sum(tf.mul(h, tf.matMul(y1h, v["d.emb"])), 1);
+              return tf.add(tf.add(tf.matMul(h, v["d.lin.w"]), v["d.lin.b"]).reshape([-1]), proj);
+            };
+
+            // Ein Trainingsschritt. xReal: [B,R,R,3] in [-1,1], yReal: Int32 [B]
+            GlasModel.prototype.trainStep = function (xReal, yReal) {
+              const B = xReal.shape[0], v = this.v, sp = tf.softplus, nc = this.cfg.nc;
+              const yR = tf.tidy(() => tf.oneHot(yReal, nc).toFloat());
+              const yF = yR.clone();                                         // erzeugte Bilder mit derselben Kategorien-Mischung
+              const z = tf.randomNormal([B, ZDIM]);
+              const fake = tf.tidy(() => this.G(z, yF, v, "train", null));
+              const dLoss = this.optD.minimize(() => {
+                const lr = this.D(xReal, yR), lf = this.D(fake, yF);
+                return tf.add(tf.mean(tf.add(tf.mul(0.9, sp(tf.neg(lr))), tf.mul(0.1, sp(lr)))), tf.mean(sp(lf)));
+              }, true, this.dVars);
+              const stats = [];
+              const gLoss = this.optG.minimize(() => tf.mean(sp(tf.neg(this.D(this.G(z, yF, v, "train", stats), yF)))), true, this.gVars);
+              tf.tidy(() => {
+                for (const [n, m, va] of stats) {
+                  this.rs[n + ".m"].assign(tf.add(tf.mul(this.rs[n + ".m"], 0.95), tf.mul(m, 0.05)));
+                  this.rs[n + ".v"].assign(tf.add(tf.mul(this.rs[n + ".v"], 0.95), tf.mul(va, 0.05)));
                 }
-              }
-              return y;
+                const beta = this.cfg.step < 1000 ? 0 : 0.999;
+                for (const k in this.ema) this.ema[k].assign(tf.add(tf.mul(this.ema[k], beta), tf.mul(v[k], 1 - beta)));
+              });
+              stats.forEach(([, m, va]) => { m.dispose(); va.dispose(); });
+              [yR, yF, z, fake].forEach(t => t.dispose());
+              this.cfg.step++; this.cfg.seen += B;
+              return [dLoss, gLoss];
             };
 
-            Engine.prototype.conv = function (x, H, L, relu) {
-              const { w, b, ci, co, stride } = L, Ho = H / stride, y = new Float32Array(Ho * Ho * co);
-              for (let oy = 0; oy < Ho; oy++) for (let ox = 0; ox < Ho; ox++) {
-                const yb = (oy * Ho + ox) * co;
-                for (let o = 0; o < co; o++) y[yb + o] = b[o];
-                for (let ky = 0; ky < 3; ky++) {
-                  const iy = oy * stride + ky - 1; if (iy < 0 || iy >= H) continue;
-                  for (let kx = 0; kx < 3; kx++) {
-                    const ix = ox * stride + kx - 1; if (ix < 0 || ix >= H) continue;
-                    const xb = (iy * H + ix) * ci, kb = (ky * 3 + kx) * ci;
-                    for (let i = 0; i < ci; i++) {
-                      const v = x[xb + i]; if (v === 0) continue;
-                      const wb = (kb + i) * co;
-                      for (let o = 0; o < co; o++) y[yb + o] += v * w[wb + o];
-                    }
-                  }
-                }
-              }
-              if (relu) for (let i = 0; i < y.length; i++) if (y[i] < 0) y[i] = 0;
-              return y;
+            // zs: Float32Array(n*ZDIM), labels: Int32Array(n) -> Tensor [n,R,R,3] in [-1,1]
+            GlasModel.prototype.generate = function (zs, labels) {
+              return tf.tidy(() => {
+                const n = labels.length;
+                return this.G(tf.tensor2d(zs, [n, ZDIM]), tf.oneHot(tf.tensor1d(labels, "int32"), this.cfg.nc).toFloat(), this.ema, "eval", null);
+              });
             };
 
-            // Klassenabhaengige BatchNorm + ReLU (in-place)
-            Engine.prototype.cbn = function (x, k, label) {
-              const { scale, shift, cg, cb, c } = this.bn[k], g = c * label;
-              for (let p = 0; p < x.length; p += c)
-                for (let o = 0; o < c; o++) { const v = (x[p + o] * scale[o] + shift[o]) * cg[g + o] + cb[g + o]; x[p + o] = v > 0 ? v : 0; }
-              return x;
+            // ---- Speichern / Laden ----
+            GlasModel.prototype.serialize = async function () {
+              const t = {};
+              const put = async (pre, src) => { for (const k in src) t[pre + k] = { shape: src[k].shape, data: await src[k].data() }; };
+              await put("v:", this.v); await put("e:", this.ema); await put("r:", this.rs);
+              return { cfg: JSON.parse(JSON.stringify(this.cfg)), t };
+            };
+            GlasModel.load = function (obj) {
+              const c = obj.cfg, m = new GlasModel(c.width, c.res, c.nc); m.cfg = { ...m.cfg, ...c };
+              const set = (pre, dst) => { for (const k in dst) { const s = obj.t[pre + k]; if (s) dst[k].assign(tf.tensor(s.data, s.shape)); } };
+              tf.tidy(() => { set("v:", m.v); set("e:", m.ema); set("r:", m.rs); });
+              return m;
+            };
+            GlasModel.toFile = function (obj) {
+              const keys = Object.keys(obj.t), index = []; let off = 0;
+              for (const k of keys) { index.push({ k, shape: obj.t[k].shape, off }); off += obj.t[k].data.length; }
+              const json = new TextEncoder().encode(JSON.stringify({ format: "glasmensch-gan", zdim: ZDIM, cfg: obj.cfg, index }));
+              const head = 10 + 4 + json.length, pad = (4 - head % 4) % 4;
+              const buf = new ArrayBuffer(head + pad + off * 4), u8 = new Uint8Array(buf);
+              u8.set(new TextEncoder().encode("GLASMENSCH"), 0); new DataView(buf).setUint32(10, json.length + pad, true);
+              u8.set(json, 14); u8.fill(32, 14 + json.length, head + pad);
+              const f = new Float32Array(buf, head + pad);
+              for (const e of index) f.set(obj.t[e.k].data, e.off);
+              return buf;
+            };
+            GlasModel.fromFile = function (buf) {
+              const u8 = new Uint8Array(buf);
+              if (new TextDecoder().decode(u8.subarray(0, 10)) !== "GLASMENSCH") throw new Error("Keine GlasMensch-Modelldatei");
+              const n = new DataView(buf).getUint32(10, true), meta = JSON.parse(new TextDecoder().decode(u8.subarray(14, 14 + n)));
+              const f = new Float32Array(buf.slice(14 + n)), t = {};
+              for (const e of meta.index) { const len = e.shape.reduce((a, b) => a * b, 1); t[e.k] = { shape: e.shape, data: f.subarray(e.off, e.off + len) }; }
+              return { cfg: meta.cfg, t };
+            };
+            GlasModel.prototype.dispose = function () {
+              for (const src of [this.v, this.ema, this.rs]) for (const k in src) src[k].dispose();
+              this.optG.dispose(); this.optD.dispose();
             };
 
-            // z: Float32Array(zdim), label -> Float32Array(R*R*3) in [-1,1]
-            Engine.prototype.generate = function (z, label) {
-              const inp = new Float32Array(this.fin); inp.set(z); inp[this.zdim + label] = 1;
-              const h = new Float32Array(this.fout), W = this.fcW, B = this.fcB, fin = this.fin;
-              for (let j = 0; j < this.fout; j++) {
-                let s = B[j]; const wb = j * fin;
-                for (let i = 0; i < fin; i++) s += W[wb + i] * inp[i];
-                h[this.fcMap[j]] = s;
-              }
-              let x = this.cbn(h, 0, label), H = 4;
-              this.ups.forEach((L, k) => { x = this.cbn(this.convT(x, H, L), k + 1, label); H *= 2; });
-              x = this.conv(x, H, this.gout, false);
-              for (let i = 0; i < x.length; i++) x[i] = Math.tanh(x[i]);
-              return x;
-            };
-
-            // Klassifizierer: Bild (HWC, [-1,1]) -> Wahrscheinlichkeiten je Motiv
-            Engine.prototype.classify = function (img) {
-              let x = img, H = this.res;
-              for (const L of this.cconv) { x = this.conv(x, H, L, true); H /= L.stride; }
-              const c = this.cfin, f = new Float32Array(c), n = H * H;
-              for (let p = 0; p < n; p++) for (let o = 0; o < c; o++) f[o] += x[p * c + o] / n;
-              const logits = new Float32Array(this.nc);
-              let mx = -Infinity;
-              for (let j = 0; j < this.nc; j++) {
-                let s = this.cfcB[j]; const wb = j * c;
-                for (let i = 0; i < c; i++) s += this.cfcW[wb + i] * f[i];
-                logits[j] = s; if (s > mx) mx = s;
-              }
-              this.lastLogits = logits.slice(0, 8);
-              let sum = 0; for (let j = 0; j < this.nc; j++) { logits[j] = Math.exp(logits[j] - mx); sum += logits[j]; }
-              for (let j = 0; j < this.nc; j++) logits[j] /= sum;
-              return logits;
-            };
-
-            function rng(seed) {
-              let a = seed >>> 0;
-              return function () { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1);
-                t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
-            }
-            function truncNormal(r, n, trunc) {
-              const z = new Float32Array(n);
-              for (let i = 0; i < n; i++) {
-                let v;
-                do { v = Math.sqrt(-2 * Math.log(r() + 1e-12)) * Math.cos(2 * Math.PI * r()); } while (Math.abs(v) > trunc);
-                z[i] = v;
-              }
-              return z;
-            }
-            Engine.rng = rng; Engine.truncNormal = truncNormal;
-            root.GlasEngine = Engine;
-            if (typeof module !== "undefined") module.exports = Engine;
+            GlasModel.ZDIM = ZDIM;
+            root.GlasModel = GlasModel;
+            if (typeof module !== "undefined") module.exports = GlasModel;
           })(typeof self !== "undefined" ? self : globalThis);
-          GLASBILD_EOF
-          cat > www/worker.js <<'GLASBILD_EOF'
-          importScripts("engine.js");
-          let eng = null;
-          self.onmessage = async (e) => {
-            const m = e.data;
-            if (m.type === "load") {
-              try {
-                const meta = await (await fetch("model/model.json")).json();
-                const buf = await (await fetch("model/model.bin")).arrayBuffer();
-                eng = new GlasEngine(meta, buf);
-                const t = performance.now(); for (let i = 0; i < 3; i++) eng.generate(new Float32Array(meta.zdim), 0);
-                self.postMessage({ type: "ready", meta: { ...meta, tensors: undefined, test: undefined }, ms: (performance.now() - t) / 3 });
-              } catch (err) { self.postMessage({ type: "error", error: String(err) }); }
-            } else if (m.type === "gen") {
-              // Mehrere Versuche; der Klassifizierer waehlt das am besten erkennbare Bild
-              let best = null, bestConf = -1, top = 0, tries = 0;
-              for (let t = 0; t < m.tries; t++) {
-                tries++;
-                const z = GlasEngine.truncNormal(GlasEngine.rng(m.seed + t * 104729), eng.zdim, m.trunc);
-                const x = eng.generate(z, m.label), p = eng.classify(x);
-                if (p[m.label] > bestConf) {
-                  bestConf = p[m.label]; best = x; top = 0;
-                  for (let j = 1; j < p.length; j++) if (p[j] > p[top]) top = j;
-                }
-                if (bestConf >= m.minConf) break;
-              }
-              const R = eng.res, px = new Uint8ClampedArray(R * R * 4);
-              for (let p = 0; p < R * R; p++) {
-                px[p * 4] = (best[p * 3] + 1) * 127.5; px[p * 4 + 1] = (best[p * 3 + 1] + 1) * 127.5;
-                px[p * 4 + 2] = (best[p * 3 + 2] + 1) * 127.5; px[p * 4 + 3] = 255;
-              }
-              self.postMessage({ type: "img", id: m.id, px, res: R, label: m.label, seed: m.seed, conf: bestConf, top, tries }, [px.buffer]);
-            }
-          };
-          GLASBILD_EOF
-          cat > www/app.js <<'GLASBILD_EOF'
+          GLASMENSCH_EOF
+          cat > www/app.js <<'GLASMENSCH_EOF'
           "use strict";
           const $ = (s) => document.querySelector(s);
           const chat = $("#chat"), form = $("#form"), promptEl = $("#prompt"), statusEl = $("#status");
           const fmt = (n, d = 0) => n.toLocaleString("de-DE", { minimumFractionDigits: d, maximumFractionDigits: d });
+          const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+          function toast(text) {
+            const t = document.createElement("div"); t.className = "glass toast"; t.textContent = text;
+            document.body.appendChild(t); setTimeout(() => t.remove(), 3500);
+          }
 
           // ---------- Parameter ----------
           const P = {};
-          ["n", "size", "quality", "style", "background", "format", "compression", "seed", "trunc", "rate", "auto", "tries", "minConf"].forEach(id => {
+          ["n", "size", "format", "seed", "trunc", "rate", "auto", "smooth", "width", "batch", "lr", "saveEvery", "dlRate", "ownClass"].forEach(id => {
             const el = $("#" + id);
             const read = () => {
               P[id] = el.type === "checkbox" ? el.checked : el.type === "range" ? +el.value : el.value;
               const o = el.parentElement.querySelector("output"); if (o) o.textContent = el.value;
+              document.body.classList.toggle("px", !P.smooth);
             };
-            el.addEventListener("input", read); read();
+            el.addEventListener("input", read); el.addEventListener("change", read); read();
           });
           function openSheet(id) {
             document.querySelectorAll(".sheet").forEach(s => s.classList.toggle("show", s.id === id));
             document.body.classList.toggle("open", !!id);
           }
           $("#optBtn").onclick = () => openSheet("sheet");
+          $("#trainOpen").onclick = () => openSheet("trainSheet");
           $("#sheetBg").onclick = () => openSheet(null);
           document.querySelectorAll(".sheet .x").forEach(b => b.onclick = () => openSheet(null));
 
-          // ---------- Text -> Motiv ----------
-          let CLASSES = [], USABLE = [], FACES = [];
+          // ---------- Kategorien (feste Reihenfolge) ----------
+          const RACES = [["white", "Weiß"], ["black", "Schwarz"], ["east asian", "Ostasiatisch"], ["southeast asian", "Südostasiatisch"],
+            ["indian", "Indisch"], ["middle eastern", "Nahöstlich"], ["latino hispanic", "Lateinamerikanisch"]];
+          const CLASSES = [];
+          for (const [r, de] of RACES) for (const g of ["male", "female"])
+            CLASSES.push({ de: `${g === "male" ? "Mann" : "Frau"} · ${de}`, race: r, gender: g, kind: "face" });
+          CLASSES.push({ de: "Gesicht", kind: "face" });            // 14: allgemeine Gesichter (CelebA, eigene Porträts)
+          CLASSES.push({ de: "Ganze Person", kind: "person" });      // 15: ganze Personen mit Kleidung
+          const NC = CLASSES.length, C_FACE = 14, C_PERSON = 15;
+          const classOf = (race, gender) => CLASSES.findIndex(c => c.race === race && c.gender === gender);
+
+          // ---------- Zufall ----------
+          function rng(seed) {
+            let a = seed >>> 0;
+            return function () { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1);
+              t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+          }
+          function truncNormal(r, n, trunc) {
+            const out = new Float32Array(n);
+            for (let i = 0; i < n; i++) { let v; do { v = Math.sqrt(-2 * Math.log(r() + 1e-12)) * Math.cos(2 * Math.PI * r()); } while (Math.abs(v) > trunc); out[i] = v; }
+            return out;
+          }
+
+          // ---------- Speicher im Handy ----------
+          function idb(mode, fn) {
+            return new Promise((res, rej) => {
+              const rq = indexedDB.open("glasmensch", 1);
+              rq.onupgradeneeded = () => rq.result.createObjectStore("m");
+              rq.onerror = () => rej(rq.error);
+              rq.onsuccess = () => { const tx = rq.result.transaction("m", mode), r = fn(tx.objectStore("m")); tx.oncomplete = () => res(r && r.result); tx.onerror = () => rej(tx.error); };
+            });
+          }
+          const dbGet = (k) => idb("readonly", s => s.get(k)), dbPut = (k, v) => idb("readwrite", s => s.put(v, k));
+          const blobToB64 = (blob) => new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(",")[1]); fr.onerror = rej; fr.readAsDataURL(blob); });
+          async function saveFile(name, blob) {
+            const Cap = window.Capacitor;
+            if (Cap && Cap.isNativePlatform && Cap.isNativePlatform() && Cap.Plugins.Filesystem) {
+              const r = await Cap.Plugins.Filesystem.writeFile({ path: name, data: await blobToB64(blob), directory: "CACHE" });
+              try { await Cap.Plugins.Share.share({ title: name, files: [r.uri], dialogTitle: "Speichern oder teilen" }); } catch (e) { /* abgebrochen */ }
+            } else { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove(); }
+          }
+
+          // =====================================================================
+          //  Trainingsfotos: laufend aus frei nutzbaren Datensaetzen (Ringspeicher)
+          // =====================================================================
+          const R = 128, BUF_CAP = 3000, PIX = R * R * 3;
+          const BUF = new Uint8Array(BUF_CAP * PIX), LAB = new Uint8Array(BUF_CAP);
+          let bufCount = 0, bufPos = 0;
+          const cropCv = document.createElement("canvas"); cropCv.width = cropCv.height = R;
+          const cropCtx = cropCv.getContext("2d", { willReadFrequently: true });
+          const inCtx = $("#incoming").getContext("2d"); let inSlot = 0;
+
+          const HF = "https://datasets-server.huggingface.co";
+          const SOURCES = [
+            { id: "fairface", name: "FairFace – Gesichter, ausgewogen nach Herkunft, Geschlecht und Alter", type: "hf", dataset: "HuggingFaceM4/FairFace", pref: "0.25", kind: "fairface" },
+            { id: "celeba", name: "CelebA – rund 200.000 Gesichter", type: "hf", dataset: "nielsr/CelebA-faces", kind: "face" },
+            { id: "wiki", name: "Wikimedia Commons – Personenfotos (ganze Körper, Kleidung)", type: "wiki", kind: "person" },
+          ];
+          const QUERIES = ["full body portrait", "portrait woman standing", "portrait man standing", "person standing street", "woman dress portrait",
+            "man suit portrait", "street fashion", "people walking", "athlete portrait", "musician performing", "model fashion show", "child portrait",
+            "elderly man portrait", "elderly woman portrait", "traditional clothing portrait", "uniform portrait", "dancer", "person sitting portrait"];
+          let srcOn = {}; try { srcOn = JSON.parse(localStorage.getItem("srcOn") || "{}"); } catch (e) { }
+          function renderSources() {
+            $("#sources").innerHTML = "";
+            for (const s of SOURCES) {
+              if (srcOn[s.id] === undefined) srcOn[s.id] = true;
+              const el = document.createElement("label"); el.className = "src";
+              el.innerHTML = `<input type="checkbox" ${srcOn[s.id] ? "checked" : ""}><div>${s.name}<small id="st-${s.id}"></small></div>`;
+              el.querySelector("input").onchange = (e) => { srcOn[s.id] = e.target.checked; try { localStorage.setItem("srcOn", JSON.stringify(srcOn)); } catch (x) { } };
+              $("#sources").appendChild(el);
+            }
+            sourceStatus();
+          }
+          function sourceStatus() {
+            for (const s of SOURCES) {
+              const el = document.getElementById("st-" + s.id); if (!el) continue;
+              el.className = s.err ? "bad" : s.total ? "ok" : "";
+              el.textContent = s.err ? "✗ " + s.err : s.total ? `✓ ${s.type === "wiki" ? "Millionen" : fmt(s.total)} Fotos verfügbar · ${fmt(s.got || 0)} geladen`
+                : s.type === "wiki" ? "Millionen Fotos, freie Lizenzen" : "wird beim Start geprüft";
+            }
+          }
+          renderSources();
+
+          async function getJSON(url) {
+            const r = await fetch(url);
+            if (r.status === 429) { DL.pause = Date.now() + 30000; throw new Error("zu viele Anfragen – kurze Pause"); }
+            if (!r.ok) throw new Error("HTTP " + r.status);
+            return r.json();
+          }
+          async function initHF(s) {
+            if (s.ready) return;
+            const sp = await getJSON(`${HF}/splits?dataset=${encodeURIComponent(s.dataset)}`);
+            const all = sp.splits || []; if (!all.length) throw new Error("keine Daten gefunden");
+            const pick = all.find(x => x.config.includes(s.pref || "") && x.split === "train") || all.find(x => x.split === "train") || all[0];
+            s.config = pick.config; s.split = pick.split;
+            if (s.kind === "fairface") {
+              const info = await getJSON(`${HF}/info?dataset=${encodeURIComponent(s.dataset)}&config=${encodeURIComponent(s.config)}`);
+              const f = (info.dataset_info || {}).features || {};
+              s.names = { race: (f.race || {}).names, gender: (f.gender || {}).names };
+            }
+            const first = await getJSON(`${HF}/rows?dataset=${encodeURIComponent(s.dataset)}&config=${encodeURIComponent(s.config)}&split=${s.split}&offset=0&length=1`);
+            s.total = first.num_rows_total || 1000; s.ready = true; s.err = null;
+          }
+          function labelFor(s, row) {
+            if (s.kind === "person") return C_PERSON;
+            if (s.kind === "face") return C_FACE;
+            const nm = (v, names) => typeof v === "string" ? v : names && names[v];
+            const race = String(nm(row.race, s.names.race) || "").toLowerCase().replace(/_/g, " ").trim();
+            const g = String(nm(row.gender, s.names.gender) || "").toLowerCase().trim();
+            const k = classOf(race, g); return k >= 0 ? k : C_FACE;
+          }
+          async function listHF(s) {
+            await initHF(s);
+            const off = Math.floor(Math.random() * Math.max(1, s.total - 100));
+            const j = await getJSON(`${HF}/rows?dataset=${encodeURIComponent(s.dataset)}&config=${encodeURIComponent(s.config)}&split=${s.split}&offset=${off}&length=100`);
+            for (const { row } of j.rows || []) {
+              const img = Object.values(row).find(v => v && typeof v === "object" && v.src);
+              if (img) DL.queue.push({ url: img.src, label: labelFor(s, row), src: s, mode: "face" });
+            }
+          }
+          async function listWiki(s) {
+            const q = QUERIES[Math.floor(Math.random() * QUERIES.length)];
+            const url = "https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrnamespace=6" +
+              `&gsrlimit=50&gsroffset=${Math.floor(Math.random() * 20) * 50}&gsrsearch=${encodeURIComponent("filetype:bitmap " + q)}` +
+              "&prop=imageinfo&iiprop=url|mime|size&iiurlwidth=250";
+            const j = await getJSON(url); s.total = s.total || 1e6; s.ready = true;
+            for (const p of Object.values((j.query && j.query.pages) || {})) {
+              const ii = p.imageinfo && p.imageinfo[0];
+              if (ii && ii.thumburl && ii.mime === "image/jpeg" && ii.width >= 200 && ii.height >= 200 && ii.height / ii.width < 2.2 && ii.width / ii.height < 1.6)
+                DL.queue.push({ url: ii.thumburl, label: C_PERSON, src: s, mode: "person" });
+            }
+          }
+
+          const DL = { on: false, queue: [], inflight: 0, listing: false, times: [], fails: 0, pause: 0 };
+          async function fetchList() {
+            DL.listing = true;
+            const active = SOURCES.filter(s => srcOn[s.id] && !(s.err && s.errAt && Date.now() - s.errAt < 120000));
+            if (!active.length) { $("#dlErr").textContent = "Keine Bildquelle aktiv oder erreichbar."; DL.listing = false; await sleep(3000); return; }
+            const s = active[Math.floor(Math.random() * active.length)];
+            try { s.type === "hf" ? await listHF(s) : await listWiki(s); s.err = null; }
+            catch (e) { s.err = e.message; s.errAt = Date.now(); }
+            DL.queue.sort(() => Math.random() - 0.5);
+            sourceStatus(); DL.listing = false;
+          }
+
+          function storeImage(bmp, label, mode) {
+            const w = bmp.width, h = bmp.height;
+            cropCtx.imageSmoothingEnabled = true; cropCtx.imageSmoothingQuality = "high";
+            if (mode === "person") {                            // ganze Person: komplett ins Quadrat einpassen
+              const s = Math.max(w, h);
+              cropCtx.fillStyle = "#808080"; cropCtx.fillRect(0, 0, R, R);
+              cropCtx.drawImage(bmp, 0, 0, w, h, (R - w / s * R) / 2, (R - h / s * R) / 2, w / s * R, h / s * R);
+            } else {                                            // Gesicht: mittiger Ausschnitt
+              const s = Math.min(w, h) * (w > 200 && Math.abs(w - h) < 10 ? 0.8 : 1);
+              cropCtx.drawImage(bmp, (w - s) / 2, (h - s) / 2, s, s, 0, 0, R, R);
+            }
+            const d = cropCtx.getImageData(0, 0, R, R).data, off = bufPos * PIX;
+            for (let p = 0; p < R * R; p++) { BUF[off + p * 3] = d[p * 4]; BUF[off + p * 3 + 1] = d[p * 4 + 1]; BUF[off + p * 3 + 2] = d[p * 4 + 2]; }
+            LAB[bufPos] = label; bufPos = (bufPos + 1) % BUF_CAP; bufCount = Math.min(bufCount + 1, BUF_CAP);
+            model.cfg.downloaded++; model.cfg.classCount[label] = (model.cfg.classCount[label] || 0) + 1;
+            inCtx.drawImage(cropCv, inSlot * R, 0, R, R); inSlot = (inSlot + 1) % 8;
+          }
+          async function loadOne(item) {
+            DL.inflight++;
+            try {
+              const r = await fetch(item.url);
+              if (r.status === 429) { DL.pause = Date.now() + 30000; throw new Error("zu viele Anfragen – kurze Pause"); }
+              if (!r.ok) throw new Error("HTTP " + r.status);
+              const bmp = await createImageBitmap(await r.blob());
+              storeImage(bmp, item.label, item.mode); bmp.close();
+              item.src.got = (item.src.got || 0) + 1; DL.times.push(performance.now()); $("#dlErr").textContent = "";
+            } catch (e) { DL.fails++; if (DL.fails % 15 === 0) $("#dlErr").textContent = "Foto-Download: " + e.message; }
+            finally { DL.inflight--; }
+          }
+          async function downloadLoop() {
+            while (DL.on) {
+              if (Date.now() < DL.pause) { await sleep(1000); continue; }
+              if (DL.queue.length < 30 && !DL.listing) fetchList();
+              if (DL.queue.length && DL.inflight < 8) loadOne(DL.queue.shift());
+              await sleep(1000 / P.dlRate);
+            }
+          }
+          // Eigene Fotos
+          $("#ownBtn").onclick = () => $("#ownFiles").click();
+          $("#ownFiles").onchange = async (e) => {
+            const files = [...e.target.files]; e.target.value = ""; let n = 0;
+            for (const f of files) {
+              try { const bmp = await createImageBitmap(f); storeImage(bmp, P.ownClass === "person" ? C_PERSON : C_FACE, P.ownClass); bmp.close(); n++; } catch (err) { }
+            }
+            toast(`${n} eigene Fotos hinzugefügt`); updateStatus();
+          };
+
+          function makeBatch(B) {
+            const x = new Float32Array(B * PIX), y = new Int32Array(B);
+            for (let b = 0; b < B; b++) {
+              const i = Math.floor(Math.random() * bufCount), off = i * PIX, flip = Math.random() < 0.5;
+              y[b] = LAB[i];
+              for (let yy = 0; yy < R; yy++) for (let xx = 0; xx < R; xx++) {
+                const s = off + (yy * R + (flip ? R - 1 - xx : xx)) * 3, d = b * PIX + (yy * R + xx) * 3;
+                x[d] = BUF[s] / 127.5 - 1; x[d + 1] = BUF[s + 1] / 127.5 - 1; x[d + 2] = BUF[s + 2] / 127.5 - 1;
+              }
+            }
+            return [tf.tensor4d(x, [B, R, R, 3]), tf.tensor1d(y, "int32")];
+          }
+
+          // =====================================================================
+          //  Modell & Training
+          // =====================================================================
+          let model = null, training = false, wakeLock = null, loop = null;
+          const PREV_Y = Int32Array.from({ length: 16 }, (_, i) => i);
+          const PREV_Z = truncNormal(rng(42), 16 * GlasModel.ZDIM, 1.5);
+
+          function updateStatus() {
+            if (!model) return;
+            const s = model.cfg.step, now = performance.now();
+            while (DL.times.length && now - DL.times[0] > 10000) DL.times.shift();
+            statusEl.textContent = `${training ? "Lernt" : s ? "Pausiert" : "Untrainiert"} · ${fmt(model.cfg.downloaded)} Fotos · Schritt ${fmt(s)}`;
+            document.body.classList.toggle("training", training);
+            $("#sDl").textContent = fmt(model.cfg.downloaded); $("#sDlRate").textContent = DL.on ? fmt(DL.times.length / 10, 1) : "–";
+            $("#sBuf").textContent = fmt(bufCount); $("#sStep").textContent = fmt(s); $("#sSeen").textContent = fmt(model.cfg.seen);
+            $("#sParams").textContent = fmt(model.params() / 1e6, 1) + " Mio.";
+            $("#trainBtn").textContent = training ? "Stopp" : s ? "Weiter lernen" : "Start";
+            $("#modelInfo").textContent = `GlasMensch-GAN, von 0 auf deinem Handy trainiert: ${fmt(model.params())} Parameter (Generator), ` +
+              `${fmt(model.cfg.downloaded)} Fotos geladen, ${fmt(model.cfg.seen)} Bilder gelernt, ${fmt(s)} Schritte. Auflösung ${R}×${R}.`;
+          }
+          setInterval(() => { updateStatus(); sourceStatus(); }, 1000);
+
+          async function drawPreview() {
+            const t = model.generate(PREV_Z, PREV_Y), d = await t.data(); t.dispose();
+            const ctx = $("#preview").getContext("2d"), img = ctx.createImageData(8 * R, 2 * R), A = R * R;
+            for (let i = 0; i < 16; i++) {
+              const gx = (i % 8) * R, gy = Math.floor(i / 8) * R;
+              for (let p = 0; p < A; p++) {
+                const o = ((gy + Math.floor(p / R)) * 8 * R + gx + (p % R)) * 4, s = (i * A + p) * 3;
+                img.data[o] = (d[s] + 1) * 127.5; img.data[o + 1] = (d[s + 1] + 1) * 127.5; img.data[o + 2] = (d[s + 2] + 1) * 127.5; img.data[o + 3] = 255;
+              }
+            }
+            ctx.putImageData(img, 0, 0);
+          }
+          async function save() { try { await dbPut("model", await model.serialize()); } catch (e) { console.warn("Speichern fehlgeschlagen", e); } }
+
+          async function trainLoop() {
+            let last = performance.now(), steps = 0;
+            while (training) {
+              if (bufCount < 64) { $("#sSpeed").textContent = "wartet auf Fotos"; await sleep(500); continue; }
+              const [x, y] = makeBatch(+P.batch), [d, g] = model.trainStep(x, y); x.dispose(); y.dispose();
+              steps++;
+              if (steps % 5 === 0) {                               // nur ab und zu auslesen, damit der Grafikchip durchgehend rechnet
+                const dv = (await d.data())[0], gv = (await g.data())[0];
+                $("#sD").textContent = fmt(dv, 3); $("#sG").textContent = fmt(gv, 3);
+              }
+              d.dispose(); g.dispose();
+              const now = performance.now();
+              if (now - last > 2000) { $("#sSpeed").textContent = fmt(steps * 1000 / (now - last), 2); last = now; steps = 0; }
+              if (model.cfg.step % 20 === 0) await drawPreview();
+              if (model.cfg.step % +P.saveEvery === 0) await save();
+              if (model.cfg.step % 2 === 0) await tf.nextFrame();
+            }
+            await save(); updateStatus();
+          }
+          async function stopAll() {
+            training = false; DL.on = false;
+            if (loop) await loop; loop = null;
+            if (wakeLock) { wakeLock.release().catch(() => { }); wakeLock = null; }
+            updateStatus();
+          }
+          $("#trainBtn").onclick = async () => {
+            if (!model) return;
+            if (training) return stopAll();
+            training = true; DL.on = true; updateStatus();
+            try { wakeLock = await navigator.wakeLock?.request("screen"); } catch (e) { wakeLock = null; }
+            downloadLoop(); loop = trainLoop();
+          };
+          async function replaceModel(m) {
+            await stopAll(); model && model.dispose(); model = m; model.makeOpt(+P.lr);
+            $("#width").value = String(model.cfg.width); P.width = $("#width").value;
+            updateStatus(); await save(); await drawPreview();
+          }
+          $("#resetBtn").onclick = async () => {
+            if (!confirm("Modell komplett löschen und mit zufälligen Gewichten bei 0 anfangen?")) return;
+            await replaceModel(new GlasModel(+P.width, R, NC));
+          };
+          $("#exportBtn").onclick = async () => {
+            try { await saveFile(`glasmensch-${model.cfg.step}schritte.glasmensch`, new Blob([GlasModel.toFile(await model.serialize())])); }
+            catch (e) { toast("Export fehlgeschlagen: " + e.message); }
+          };
+          $("#importBtn").onclick = () => $("#importFile").click();
+          $("#importFile").onchange = async (e) => {
+            const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+            try { await replaceModel(GlasModel.load(GlasModel.fromFile(await f.arrayBuffer()))); toast("Modell geladen"); }
+            catch (err) { toast("Laden fehlgeschlagen: " + err.message); }
+          };
+          $("#lr").addEventListener("change", () => model && model.makeOpt(+P.lr));
+          document.addEventListener("visibilitychange", () => { if (document.hidden && model) save(); });
+
+          (async function boot() {
+            try {
+              try { await tf.setBackend("webgl"); } catch (e) { await tf.setBackend("cpu"); }
+              await tf.ready();
+              const saved = await dbGet("model").catch(() => null);
+              model = saved ? GlasModel.load(saved) : new GlasModel(+P.width, R, NC);
+              model.makeOpt(+P.lr); $("#width").value = String(model.cfg.width);
+              updateStatus(); drawPreview();
+              const gl = tf.getBackend() === "webgl" ? (tf.backend().gpgpu && tf.backend().gpgpu.gl) : null;
+              let gpu = "Grafikchip (WebGL)";
+              try { const ext = gl && gl.getExtension("WEBGL_debug_renderer_info"); if (ext) gpu = gl.getParameter(ext.UNMASKED_RENDERER_WEBGL); } catch (e) { }
+              $("#trainInfo").textContent = `Rechenwerk: ${tf.getBackend() === "webgl" ? gpu : "Prozessor (langsam)"}. Die App hält die letzten ${fmt(BUF_CAP)} Fotos im Speicher ` +
+                "und lädt laufend neue nach. Der Stand wird automatisch gespeichert. Lass die App offen und das Handy am Ladekabel – im Hintergrund hält Android die App an.";
+            } catch (e) { statusEl.textContent = "Fehler: " + e.message; }
+          })();
+
+          // =====================================================================
+          //  Chat: Menschen erzeugen
+          // =====================================================================
           const RACE_STEMS = {
-            "black": ["schwarz", "afrikan", "afroamerik", "dunkelhäut", "black"],
-            "white": ["weiß", "weiss", "europä", "hellhäut", "kaukas", "white"],
-            "east asian": ["chines", "japan", "korean", "ostasiat", "asiat", "china", "chinese", "asian"],
-            "southeast asian": ["südostasiat", "vietnam", "thailänd", "thai", "philippin", "indonesi", "malay"],
-            "indian": ["indisch", "inder", "inderin", "indian", "pakistan", "südasiat"],
-            "middle eastern": ["arab", "türk", "persisch", "iran", "nahöstl", "orientalisch", "syrisch", "ägypt"],
+            "black": ["schwarz", "afrikan", "afroamerik", "dunkelhäut", "black"], "white": ["weiß", "weiss", "europä", "hellhäut", "kaukas", "white"],
+            "east asian": ["chines", "japan", "korean", "ostasiat", "asiat", "china"], "southeast asian": ["südostasiat", "vietnam", "thailänd", "thai", "philippin", "indonesi"],
+            "indian": ["indisch", "inder", "südasiat", "pakistan"], "middle eastern": ["arab", "türk", "persisch", "iran", "nahöstl", "syrisch", "ägypt"],
             "latino hispanic": ["latin", "mexik", "brasilian", "hispan", "lateinamerik", "kolumbian"],
           };
-          const MALE = ["mann", "männer", "männlich", "herr", "kerl", "man", "men", "male", "opa", "vater"];
-          const FEMALE = ["frau", "frauen", "weiblich", "dame", "woman", "women", "female", "oma", "mutter", "lady"];
-          const PERSON = ["mensch", "person", "leute", "gesicht", "porträt", "portrait", "kopf", "face", "people", ...MALE, ...FEMALE];
-          const stemHit = (w, s, tol = 3) => w === s || (w.startsWith(s) && w.length <= s.length + tol);
-          const personHit = (w, s) => stemHit(w, s, 2);
-
+          const MALE = ["mann", "männer", "männlich", "herr", "kerl", "junge", "opa", "vater"], FEMALE = ["frau", "frauen", "weiblich", "dame", "mädchen", "oma", "mutter"];
+          const BODY = ["ganz", "körper", "stehend", "steht", "kleid", "kleidung", "outfit", "anzug", "mode", "hose", "jacke", "uniform", "läuft", "tanz", "sport", "figur"];
+          const hit = (w, s, tol = 2) => w === s || (w.startsWith(s) && w.length <= s.length + tol);
           function parsePrompt(text) {
-            const words = text.toLowerCase().normalize("NFC").split(/[^a-zäöüß0-9]+/).filter(Boolean);
-            const found = new Set();
-            // Menschen (Gesichter): Herkunft + Geschlecht
-            if (FACES.length && words.some(w => PERSON.some(s => personHit(w, s)))) {
-              const races = Object.keys(RACE_STEMS).filter(r => words.some(w => RACE_STEMS[r].some(s => w.startsWith(s))));
-              const male = words.some(w => MALE.some(s => personHit(w, s))), female = words.some(w => FEMALE.some(s => personHit(w, s)));
-              FACES.filter(k => (!races.length || races.includes(CLASSES[k].race)) &&
-                (male === female || (male ? CLASSES[k].gender === "male" : CLASSES[k].gender === "female"))).forEach(k => found.add(k));
-            }
-            // Gegenstaende, Tiere, Landschaften ...
-            for (const w of words) {
-              const strong = [], weak = [];
-              for (const k of USABLE) {
-                const keys = CLASSES[k].keys;
-                if (keys.some(s => stemHit(w, s))) strong.push(k);
-                else if (keys.some(s => s.length >= 4 && w.length > s.length + 2 && w.endsWith(s))) weak.push(k);
-              }
-              (strong.length ? strong : weak).forEach(k => found.add(k));
-            }
-            return [...found];
+            const words = text.toLowerCase().split(/[^a-zäöüß0-9]+/).filter(Boolean);
+            if (words.some(w => BODY.some(s => w.startsWith(s)))) return [C_PERSON];
+            const races = Object.keys(RACE_STEMS).filter(r => words.some(w => RACE_STEMS[r].some(s => w.startsWith(s))));
+            const male = words.some(w => MALE.some(s => hit(w, s))), female = words.some(w => FEMALE.some(s => hit(w, s)));
+            if (!races.length && !male && !female) return [C_FACE, ...CLASSES.map((c, k) => k).filter(k => k < 14), C_PERSON];
+            return CLASSES.map((c, k) => k).filter(k => k < 14 && (!races.length || races.includes(CLASSES[k].race)) &&
+              (male === female || CLASSES[k].gender === (male ? "male" : "female")));
           }
+          ["ein schwarzer Mann", "eine asiatische Frau", "ein weißer Mann", "eine indische Frau", "eine Person im Anzug", "Menschen"].forEach(t => {
+            const b = document.createElement("button"); b.className = "chip"; b.type = "button"; b.textContent = t;
+            b.onclick = () => { promptEl.value = t; form.requestSubmit(); };
+            $("#chips").appendChild(b);
+          });
 
-          // ---------- Modell in mehreren Rechen-Threads ----------
-          const NW = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1));
-          const workers = [], pending = new Map(); let meta = null, ready = 0, nextId = 1, rr = 0;
-          for (let i = 0; i < NW; i++) {
-            const w = new Worker("worker.js"); workers.push(w);
-            w.onmessage = (e) => {
-              const m = e.data;
-              if (m.type === "ready") { meta = m.meta; if (++ready === 1) onReady(m.ms); }
-              else if (m.type === "error") statusEl.textContent = "Modell fehlt: " + m.error;
-              else if (m.type === "img") { const cb = pending.get(m.id); pending.delete(m.id); if (cb) cb(m); }
-            };
-            w.postMessage({ type: "load" });
-          }
-          function onReady(ms) {
-            CLASSES = meta.classes;
-            USABLE = CLASSES.map((c, k) => k).filter(k => CLASSES[k].n !== 0 && CLASSES[k].group !== "gesicht");
-            FACES = CLASSES.map((c, k) => k).filter(k => CLASSES[k].n > 0 && CLASSES[k].group === "gesicht");
-            $("#nMotive").textContent = fmt(USABLE.length + FACES.length);
-            statusEl.textContent = `Lokal · ${fmt(meta.params / 1e6, 2)} Mio. Param. · ${fmt(USABLE.length + FACES.length)} Motive`;
-            $("#modelInfo").textContent = `${meta.name}: von 0 trainiert auf ${fmt(meta.images)} echten Fotos, ${fmt(meta.steps)} Trainingsschritte ` +
-              `(${fmt(meta.seen)} Bilddurchläufe, ${fmt(meta.hours, 1)} h in ${meta.etappen} Etappe(n)). Generator ${fmt(meta.params)} Parameter, ` +
-              `Diskriminator ${fmt(meta.params_d)}, Prüf-Netz ${fmt(meta.params_c)}. Native Auflösung ${meta.res}×${meta.res}, hochskaliert. ` +
-              `${NW} Rechen-Threads, ~${fmt(1000 / ms, 0)} Bilder/s je Thread.`;
-            ["ein schwarzer Mann", "eine chinesische Frau", "ein weißer Mann", "eine indische Frau", "ein Löwe", "ein Motorrad", "Sonnenblumen", "ein Hund", "Alle Motive"].forEach(t => {
-              const b = document.createElement("button"); b.className = "chip"; b.type = "button"; b.textContent = t;
-              b.onclick = () => { promptEl.value = t; form.requestSubmit(); };
-              $("#chips").appendChild(b);
-            });
-          }
-          $("#infoBtn").onclick = () => openSheet("sheet");
-
-          // ---------- Bild-Nachbearbeitung ----------
-          const small = document.createElement("canvas"), sctx = small.getContext("2d", { willReadFrequently: true });
-          function render(px, R) {
-            small.width = small.height = R;
-            const img = new ImageData(px, R, R);
-            if (P.background === "transparent") {
-              const d = img.data, edge = [0, 0, 0]; let c = 0;
-              for (let i = 0; i < R; i++) for (const p of [i, (R - 1) * R + i, i * R, i * R + R - 1]) { edge[0] += d[p * 4]; edge[1] += d[p * 4 + 1]; edge[2] += d[p * 4 + 2]; c++; }
-              edge.forEach((v, k) => edge[k] = v / c);
-              for (let p = 0; p < R * R; p++) {
-                const dist = Math.hypot(d[p * 4] - edge[0], d[p * 4 + 1] - edge[1], d[p * 4 + 2] - edge[2]);
-                d[p * 4 + 3] = Math.max(0, Math.min(255, (dist - 25) * 6));
-              }
-            }
-            sctx.putImageData(img, 0, 0);
-            const [W, H] = P.size.split("x").map(Number);
-            const out = document.createElement("canvas"); out.width = W; out.height = H;
+          const small = document.createElement("canvas"); small.width = small.height = R;
+          const sctx = small.getContext("2d");
+          function render(px) {
+            sctx.putImageData(new ImageData(px, R, R), 0, 0);
+            const [W, H] = P.size.split("x").map(Number), out = document.createElement("canvas"); out.width = W; out.height = H;
             const ctx = out.getContext("2d");
-            ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = P.quality === "low" ? "low" : "high";
-            const f = P.format === "jpeg" && P.background === "transparent" ? "png" : P.format;
-            if (f === "jpeg" || P.background === "opaque") { ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, W, H); }
-            ctx.filter = P.style === "vivid" ? "saturate(1.3) contrast(1.1)" : "contrast(1.04)";
-            const s = Math.max(W, H) / R;
-            ctx.drawImage(small, (W - R * s) / 2, (H - R * s) / 2, R * s, R * s);
-            return new Promise(res => out.toBlob(b => res(b), "image/" + f, P.compression / 100));
+            ctx.imageSmoothingEnabled = P.smooth; if (P.smooth) ctx.imageSmoothingQuality = "high";
+            ctx.drawImage(small, 0, 0, W, H);                      // ohne Weichzeichnen: jedes Pixel wird zu einem scharfen Block
+            return new Promise(res => out.toBlob(b => res(b), "image/" + P.format, 0.95));
           }
-
-          // ---------- Erzeugung ----------
-          function truncFor() {
-            const t = P.trunc;
-            return P.quality === "low" ? t * 1.6 : P.quality === "high" ? Math.min(t, 0.7) : P.quality === "medium" ? t : Math.min(t, 1.0);
-          }
-          function gen(label, seed) {
-            return new Promise(res => {
-              const id = nextId++; pending.set(id, res);
-              workers[rr++ % workers.length].postMessage({ type: "gen", id, label, seed, trunc: truncFor(), tries: P.tries, minConf: P.minConf / 100 });
-            });
+          async function gen(label, seed) {
+            const t = model.generate(truncNormal(rng(seed), GlasModel.ZDIM, P.trunc), Int32Array.from([label])), x = await t.data(); t.dispose();
+            const px = new Uint8ClampedArray(R * R * 4);
+            for (let p = 0; p < R * R; p++) { px[p * 4] = (x[p * 3] + 1) * 127.5; px[p * 4 + 1] = (x[p * 3 + 1] + 1) * 127.5; px[p * 4 + 2] = (x[p * 3 + 2] + 1) * 127.5; px[p * 4 + 3] = 255; }
+            return { px, label, seed };
           }
           function addMsg(cls, html) {
             const m = document.createElement("div"); m.className = "msg " + cls;
-            m.innerHTML = `<div class="glass bubble">${html}</div>`; chat.appendChild(m);
-            chat.scrollTop = chat.scrollHeight; return m;
+            m.innerHTML = `<div class="glass bubble">${html}</div>`; chat.appendChild(m); chat.scrollTop = chat.scrollHeight; return m;
           }
           const esc = (s) => s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
           let job = null;
           async function start(text) {
-            if (!meta) { addMsg("ai", "Das Modell lädt noch – einen Moment."); return; }
+            if (!model) { addMsg("ai", "Das Modell lädt noch – einen Moment."); return; }
             addMsg("user", esc(text));
-            if (/^alle motive$/i.test(text.trim())) {
-              const list = [...USABLE, ...FACES].map(k => CLASSES[k].de).sort((a, b) => a.localeCompare(b, "de"));
-              addMsg("ai", `Ich kenne ${list.length} Motive:<div class="meta" style="display:block;margin-top:8px">${list.map(esc).join(" · ")}</div>`);
-              return;
-            }
-            const labels = parsePrompt(text), unknown = labels.length === 0;
-            const pool = unknown ? [...USABLE, ...FACES] : labels;
-            const names = labels.slice(0, 6).map(k => CLASSES[k].de).join(", ") + (labels.length > 6 ? " …" : "");
-            const total = P.auto ? Infinity : P.n;
-            const m = addMsg("ai", `<div class="meta"><span class="live">${unknown ? "Freies Motiv" : esc(names)}</span><span class="cnt">0 Bilder</span></div>
-              ${unknown ? '<div class="meta">Dieses Motiv kenne ich nicht – ich zeige dir eine Mischung. Tippe „Alle Motive“ für die Liste.</div>' : ""}
-              <div class="imgs"></div>`);
+            const labels = parsePrompt(text), total = P.auto ? Infinity : P.n;
+            const names = [...new Set(labels.map(k => CLASSES[k].de))].slice(0, 4).join(", ") + (labels.length > 4 ? " …" : "");
+            const untrained = labels.filter(k => !(model.cfg.classCount[k] > 0));
+            const hint = model.cfg.step < 5000 ? `<div class="meta">Ich bin erst ${fmt(model.cfg.step)} Schritte trainiert – je länger du mich lernen lässt, desto klarer werden die Menschen.</div>` : "";
+            const warn = untrained.length === labels.length ? `<div class="meta">Zu dieser Kategorie habe ich noch keine Fotos gesehen.</div>` : "";
+            const m = addMsg("ai", `<div class="meta"><span class="live">${esc(names)}</span><span class="cnt">0 Bilder</span></div>${hint}${warn}<div class="imgs"></div>`);
             const grid = m.querySelector(".imgs"), cnt = m.querySelector(".cnt"), bubble = m.querySelector(".bubble");
-            const [W, H] = P.size.split("x").map(Number); grid.style.setProperty("--ar", W / H);
             const baseSeed = P.seed !== "" ? (+P.seed >>> 0) : (Math.random() * 2 ** 32) >>> 0;
             const my = job = { stop: false }; document.body.classList.add("running");
             let made = 0, inflight = 0; const t0 = performance.now(), times = [];
             await new Promise(done => {
               const tick = () => {
                 if (my.stop || made + inflight >= total) { if (inflight === 0) return done(); return setTimeout(tick, 30); }
-                if (inflight < NW * 2) {
+                if (inflight < 2) {
                   const i = made + inflight; inflight++;
-                  const label = pool[unknown ? Math.floor(Math.random() * pool.length) : i % pool.length];
-                  gen(label, (baseSeed + i * 7919) >>> 0).then(r => render(r.px, r.res).then(blob => {
+                  gen(labels[i % labels.length], (baseSeed + i * 7919) >>> 0).then(r => render(r.px).then(blob => {
                     inflight--; made++;
                     const im = new Image(); im.src = URL.createObjectURL(blob); im.alt = CLASSES[r.label].de;
-                    im.dataset.info = `${CLASSES[r.label].de} · ${fmt(r.conf * 100)} % erkennbar · Seed ${r.seed} · ${P.size}`;
-                    im.dataset.ext = blob.type.split("/")[1];
+                    im.dataset.info = `${CLASSES[r.label].de} · Seed ${r.seed} · ${P.size}`; im.dataset.ext = blob.type.split("/")[1];
                     grid.prepend(im);
                     while (grid.children.length > 120) { const old = grid.lastElementChild; URL.revokeObjectURL(old.src); old.remove(); }
                     const now = performance.now(); times.push(now); while (times.length && now - times[0] > 1000) times.shift();
                     cnt.textContent = `${made} Bilder · ${times.length}/s`;
                     if (made <= 12) chat.scrollTop = chat.scrollHeight;
-                  }));
+                  })).catch(() => { inflight--; my.stop = true; });
                 }
                 setTimeout(tick, 1000 / P.rate);
               };
@@ -1928,85 +870,91 @@ jobs:
             cnt.textContent = `${made} Bilder in ${fmt((performance.now() - t0) / 1000, 1)} s`;
             if (job === my) { job = null; document.body.classList.remove("running"); }
           }
-
           form.addEventListener("submit", (e) => {
             e.preventDefault();
             if (job) { job.stop = true; return; }
             const t = promptEl.value.trim(); if (!t) return;
-            promptEl.value = ""; promptEl.style.height = "";
-            start(t);
+            promptEl.value = ""; promptEl.style.height = ""; start(t);
           });
           promptEl.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); } });
           promptEl.addEventListener("input", () => { promptEl.style.height = "auto"; promptEl.style.height = Math.min(promptEl.scrollHeight, 140) + "px"; });
 
-          // ---------- Großansicht & Speichern ----------
-          const blobToB64 = (blob) => new Promise((res, rej) => {
-            const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(",")[1]); fr.onerror = rej; fr.readAsDataURL(blob);
-          });
-          async function saveFile(name, blob) {
-            const Cap = window.Capacitor;
-            if (Cap && Cap.isNativePlatform && Cap.isNativePlatform() && Cap.Plugins.Filesystem) {
-              const r = await Cap.Plugins.Filesystem.writeFile({ path: name, data: await blobToB64(blob), directory: "CACHE" });
-              try { await Cap.Plugins.Share.share({ title: name, files: [r.uri], dialogTitle: "Speichern oder teilen" }); } catch (e) { /* abgebrochen */ }
-            } else {
-              const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name;
-              document.body.appendChild(a); a.click(); a.remove();
-            }
-          }
           let lbImg = null;
           chat.addEventListener("click", (e) => {
             if (e.target.tagName !== "IMG") return;
-            lbImg = e.target; $("#lbImg").src = e.target.src; $("#lbInfo").textContent = e.target.dataset.info;
-            $("#lightbox").classList.add("show");
+            lbImg = e.target; $("#lbImg").src = e.target.src; $("#lbInfo").textContent = e.target.dataset.info; $("#lightbox").classList.add("show");
           });
           $("#lbDl").onclick = async (e) => {
             e.stopPropagation();
             const blob = await (await fetch(lbImg.src)).blob();
-            saveFile(`glasbild-${Date.now()}.${lbImg.dataset.ext}`, blob).catch(() => {});
+            saveFile(`glasmensch-${Date.now()}.${lbImg.dataset.ext}`, blob).catch(() => { });
           };
           $("#lightbox").addEventListener("click", (e) => { if (e.target.id !== "lbDl") $("#lightbox").classList.remove("show"); });
-          GLASBILD_EOF
-      - name: Engine gegen PyTorch prüfen
+          GLASMENSCH_EOF
+
+      - name: TensorFlow.js + Capacitor installieren
         run: |
-          cat > check.js <<'GLASBILD_EOF'
-          const fs = require("fs"); const E = require("./www/engine.js");
-          const meta = JSON.parse(fs.readFileSync("www/model/model.json")); const b = fs.readFileSync("www/model/model.bin");
-          const e = new E(meta, b.buffer.slice(b.byteOffset, b.byteOffset + b.length));
-          const o = e.generate(Float32Array.from(meta.test.z), meta.test.label);
-          let d = 0; for (let i = 0; i < 64; i++) d = Math.max(d, Math.abs(o[i] - meta.test.out[i]));
-          e.classify(o); let dc = 0; for (let i = 0; i < 8; i++) dc = Math.max(dc, Math.abs(e.lastLogits[i] - meta.test.logits[i]));
-          console.log("Abweichung Generator:", d, "Klassifizierer:", dc); if (d > 1e-3 || dc > 1e-3) process.exit(1);
-          GLASBILD_EOF
-          node check.js
+          cat > package.json <<'GLASMENSCH_EOF'
+          { "name": "glasmensch", "version": "1.0.0", "private": true }
+          GLASMENSCH_EOF
+          npm install @tensorflow/tfjs@4.22.0 @capacitor/core@6.2.0 @capacitor/cli@6.2.0 @capacitor/android@6.2.0 @capacitor/filesystem@6 @capacitor/share@6
+          cp node_modules/@tensorflow/tfjs/dist/tf.min.js www/tf.min.js
+
+      - name: Trainingscode testen (Training, Export, Import)
+        run: |
+          cat > test.js <<'GLASMENSCH_EOF'
+          globalThis.tf = require("@tensorflow/tfjs"); const M = require("./www/model.js");
+          (async () => {
+            const m = new M(8, 32, 16);
+            for (let i = 0; i < 2; i++) {
+              const x = tf.randomUniform([4, 32, 32, 3], -1, 1), y = tf.tensor1d([0, 5, 14, 15], "int32");
+              const [d, g] = m.trainStep(x, y); console.log("Schritt", i, "D", d.dataSync()[0], "G", g.dataSync()[0]);
+              [x, y, d, g].forEach(t => t.dispose());
+            }
+            const m2 = M.load(M.fromFile(M.toFile(await m.serialize())));
+            const z = new Float32Array(128).fill(0.5), l = Int32Array.from([3]);
+            const diff = tf.max(tf.abs(tf.sub(m.generate(z, l), m2.generate(z, l)))).dataSync()[0];
+            console.log("Abweichung nach Export/Import:", diff); if (diff > 1e-6 || m2.cfg.step !== 2) process.exit(1);
+            const big = new M(32, 128, 16); console.log("128px-Modell:", big.params(), "Parameter (Generator)");
+          })();
+          GLASMENSCH_EOF
+          node test.js
+
       - name: Android-Projekt erzeugen (Capacitor)
         run: |
-          cat > package.json <<'GLASBILD_EOF'
-          { "name": "glasbild", "version": "3.0.0", "private": true }
-          GLASBILD_EOF
-          cat > capacitor.config.json <<'GLASBILD_EOF'
-          { "appId": "de.glasbild.app", "appName": "GlasBild", "webDir": "www",
+          cat > capacitor.config.json <<'GLASMENSCH_EOF'
+          { "appId": "de.glasmensch.app", "appName": "GlasMensch", "webDir": "www",
             "android": { "backgroundColor": "#0b0f1e" } }
-          GLASBILD_EOF
-          npm install @capacitor/core@6.2.0 @capacitor/cli@6.2.0 @capacitor/android@6.2.0 @capacitor/filesystem@6 @capacitor/share@6
+          GLASMENSCH_EOF
           npx cap add android
+          # Bildschirm bleibt an, solange die App offen ist (sonst haelt Android das Training an)
+          cat > android/app/src/main/java/de/glasmensch/app/MainActivity.java <<'GLASMENSCH_EOF'
+          package de.glasmensch.app;
+
+          import android.os.Bundle;
+          import android.view.WindowManager;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+              }
+          }
+          GLASMENSCH_EOF
+          # Mehr Arbeitsspeicher fuer die App (Fotospeicher + Modell)
+          sed -i 's/<application/<application android:largeHeap="true" android:hardwareAccelerated="true"/' android/app/src/main/AndroidManifest.xml
           npx cap sync android
+
       - name: APK bauen
         run: |
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
-          cp app/build/outputs/apk/debug/app-debug.apk ../GlasBild.apk
+          cp app/build/outputs/apk/debug/app-debug.apk ../GlasMensch.apk
+
       - uses: actions/upload-artifact@v4
         with:
-          name: GlasBild-APK
-          path: GlasBild.apk
-      - uses: actions/upload-artifact@v4
-        with:
-          name: vorschau
-          path: final/vorschau.png
-      - name: Stand für den nächsten Lauf sichern
-        uses: actions/upload-artifact@v4
-        with:
-          name: checkpoint-final
-          path: final/ckpt.pt
-          retention-days: 90
+          name: GlasMensch-APK
+          path: GlasMensch.apk

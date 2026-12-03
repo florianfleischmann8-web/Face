@@ -98,13 +98,15 @@ jobs:
             <div class="label">Bildquellen</div>
             <div id="sources" class="sources"></div>
             <div class="grid">
+              <label>Leistung
+                <select id="perf"><option value="gentle">Schonend – Handy bleibt flüssig</option><option value="balanced" selected>Ausgewogen</option><option value="max">Maximal – alles aus dem Grafikchip</option></select></label>
               <label>Fotos pro Sekunde laden<input type="range" id="dlRate" min="1" max="20" value="8"><output></output></label>
               <label>Batchgröße (mehr = GPU stärker ausgelastet)
-                <select id="batch"><option>8</option><option selected>16</option><option>32</option><option>64</option></select></label>
+                <select id="batch"><option selected>8</option><option>16</option><option>32</option><option>64</option></select></label>
               <label>Lernrate
                 <select id="lr"><option value="0.0001">0.0001</option><option value="0.0002" selected>0.0002</option><option value="0.0003">0.0003</option></select></label>
               <label>Modellgröße (gilt bei „Neu bei 0“)
-                <select id="width"><option value="16">klein · 1,3 Mio.</option><option value="32" selected>mittel · 4 Mio.</option><option value="64">groß · 13,6 Mio.</option></select></label>
+                <select id="width"><option value="16" selected>klein · 1,3 Mio.</option><option value="32">mittel · 4 Mio.</option><option value="64">groß · 13,6 Mio.</option></select></label>
               <label>Automatisch speichern
                 <select id="saveEvery"><option value="100">alle 100 Schritte</option><option value="250" selected>alle 250 Schritte</option><option value="1000">alle 1000 Schritte</option></select></label>
               <label>Eigene Fotos als
@@ -141,8 +143,6 @@ jobs:
 
           <div class="lightbox" id="lightbox"><img id="lbImg" alt=""><div class="glass lb-bar"><span id="lbInfo"></span><button type="button" id="lbDl">Speichern</button></div></div>
 
-          <script src="tf.min.js"></script>
-          <script src="model.js"></script>
           <script src="app.js"></script>
           </body>
           </html>
@@ -282,6 +282,12 @@ jobs:
           .px .imgs img, .px #lbImg { image-rendering: pixelated; }
           .lb-bar { max-width: calc(100vw - 32px); }
           #lbInfo { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+          /* Waehrend des Trainings: Glas-Effekte reduzieren, damit der Grafikchip frei fuer die KI ist */
+          body.training .bg i { animation: none; }
+          body.training .glass { -webkit-backdrop-filter: none; backdrop-filter: none; background: rgba(22, 26, 44, .94); }
+          @media (prefers-color-scheme: light) { body.training .glass { background: rgba(240, 243, 252, .96); } }
+          body.training .glass::before { display: none; }
           GLASMENSCH_EOF
           cat > www/model.js <<'GLASMENSCH_EOF'
           // GlasMensch-Modell: klassen-konditioniertes GAN, das IN DER APP von 0 trainiert wird (TensorFlow.js auf dem Grafikchip).
@@ -441,6 +447,131 @@ jobs:
             if (typeof module !== "undefined") module.exports = GlasModel;
           })(typeof self !== "undefined" ? self : globalThis);
           GLASMENSCH_EOF
+          cat > www/trainer.js <<'GLASMENSCH_EOF'
+          // GlasMensch-Trainer: laeuft in einem eigenen Thread, damit die Bedienung fluessig bleibt.
+          // Haelt das Modell und den Fotospeicher, trainiert auf dem Grafikchip und erzeugt Bilder fuer den Chat.
+          importScripts("tf.min.js", "model.js");
+          const R = 128, PIX = R * R * 3, BUF_CAP = 3000;
+          const BUF = new Uint8Array(BUF_CAP * PIX), LAB = new Uint8Array(BUF_CAP);
+          let bufCount = 0, bufPos = 0, model = null, training = false, loop = null, NC = 16;
+          const S = { batch: 16, perf: "balanced", saveEvery: 250, lr: 2e-4 };
+          const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+          function idb(mode, fn) {
+            return new Promise((res, rej) => {
+              const rq = indexedDB.open("glasmensch-modell", 2);
+              rq.onupgradeneeded = () => { if (!rq.result.objectStoreNames.contains("m")) rq.result.createObjectStore("m"); };
+              rq.onerror = () => rej(rq.error);
+              rq.onsuccess = () => {
+                try {
+                  const db = rq.result, tx = db.transaction("m", mode), r = fn(tx.objectStore("m"));
+                  tx.oncomplete = () => { db.close(); res(r && r.result); }; tx.onerror = () => { db.close(); rej(tx.error); };
+                } catch (e) { rej(e); }
+              };
+            });
+          }
+          async function save() { try { const o = await model.serialize(); await idb("readwrite", s => s.put(o, "model")); } catch (e) { postMessage({ type: "error", error: "Speichern: " + e.message }); } }
+
+          function rgba(d, n) {                                   // Tensor-Daten [-1,1] -> RGBA-Bytes
+            const px = new Uint8ClampedArray(n * R * R * 4);
+            for (let p = 0; p < n * R * R; p++) { px[p * 4] = (d[p * 3] + 1) * 127.5; px[p * 4 + 1] = (d[p * 3 + 1] + 1) * 127.5; px[p * 4 + 2] = (d[p * 3 + 2] + 1) * 127.5; px[p * 4 + 3] = 255; }
+            return px;
+          }
+          function makeBatch(B) {
+            const x = new Float32Array(B * PIX), y = new Int32Array(B);
+            for (let b = 0; b < B; b++) {
+              const i = Math.floor(Math.random() * bufCount), off = i * PIX, flip = Math.random() < 0.5;
+              y[b] = LAB[i];
+              for (let yy = 0; yy < R; yy++) for (let xx = 0; xx < R; xx++) {
+                const s = off + (yy * R + (flip ? R - 1 - xx : xx)) * 3, d = b * PIX + (yy * R + xx) * 3;
+                x[d] = BUF[s] / 127.5 - 1; x[d + 1] = BUF[s + 1] / 127.5 - 1; x[d + 2] = BUF[s + 2] / 127.5 - 1;
+              }
+            }
+            return [tf.tensor4d(x, [B, R, R, 3]), tf.tensor1d(y, "int32")];
+          }
+          let PREV_Z = null; const PREV_Y = Int32Array.from({ length: 16 }, (_, i) => i);
+          async function preview() {
+            const t = model.generate(PREV_Z, PREV_Y), d = await t.data(); t.dispose();
+            const px = rgba(d, 16); postMessage({ type: "preview", px }, [px.buffer]);
+          }
+          let stat = { speed: 0, d: null, g: null };
+          function stats() { postMessage({ type: "stats", cfg: model.cfg, bufCount, training, params: model.params(), ...stat }); }
+
+          async function trainLoop() {
+            let last = performance.now(), steps = 0;
+            while (training) {
+              if (bufCount < 64) { stat.speed = -1; await sleep(500); continue; }
+              const t0 = performance.now();
+              const [x, y] = makeBatch(S.batch), [d, g] = model.trainStep(x, y); x.dispose(); y.dispose();
+              stat.d = (await d.data())[0]; stat.g = (await g.data())[0]; d.dispose(); g.dispose();   // wartet auf den Grafikchip
+              steps++;
+              const now = performance.now(), dt = now - t0;
+              if (now - last > 2000) { stat.speed = steps * 1000 / (now - last); last = now; steps = 0; }
+              if (model.cfg.step % 25 === 0) await preview();
+              if (model.cfg.step % S.saveEvery === 0) await save();
+              // Leistung: Pausen lassen dem Grafikchip Luft fuer die Bedienoberflaeche
+              await sleep(S.perf === "max" ? 0 : S.perf === "balanced" ? dt * 0.6 : dt * 2);
+            }
+            await save(); stats();
+          }
+
+          onmessage = async (e) => {
+            const m = e.data;
+            switch (m.type) {
+              case "init": {
+                NC = m.nc; Object.assign(S, m.settings || {});
+                try { await tf.setBackend("webgl"); } catch (err) { await tf.setBackend("cpu"); }
+                await tf.ready();
+                let gpu = tf.getBackend();
+                try { const gl = tf.backend().gpgpu.gl, ext = gl.getExtension("WEBGL_debug_renderer_info"); if (ext) gpu = gl.getParameter(ext.UNMASKED_RENDERER_WEBGL); } catch (err) { }
+                const saved = await idb("readonly", s => s.get("model")).catch(() => null);
+                model = saved ? GlasModel.load(saved) : new GlasModel(m.width, R, NC); model.makeOpt(S.lr);
+                PREV_Z = m.prevZ;
+                postMessage({ type: "ready", backend: tf.getBackend(), gpu, bufCap: BUF_CAP }); stats(); preview();
+                setInterval(() => model && stats(), 1000);
+                break;
+              }
+              case "img":
+                BUF.set(m.px, bufPos * PIX); LAB[bufPos] = m.label; bufPos = (bufPos + 1) % BUF_CAP; bufCount = Math.min(bufCount + 1, BUF_CAP);
+                model.cfg.downloaded++; model.cfg.classCount[m.label] = (model.cfg.classCount[m.label] || 0) + 1;
+                break;
+              case "save":
+                if (model) await save();
+                break;
+              case "set":
+                Object.assign(S, m.settings); if (m.settings.lr) model.makeOpt(S.lr);
+                break;
+              case "start":
+                if (!training) { training = true; loop = trainLoop(); } stats();
+                break;
+              case "stop":
+                training = false; if (loop) await loop; loop = null; postMessage({ type: "stopped" });
+                break;
+              case "gen": {
+                const t = model.generate(m.z, Int32Array.from([m.label])), d = await t.data(); t.dispose();
+                const px = rgba(d, 1); postMessage({ type: "gen", id: m.id, px }, [px.buffer]);
+                break;
+              }
+              case "reset":
+                training = false; if (loop) await loop; loop = null;
+                model.dispose(); model = new GlasModel(m.width, R, NC); model.makeOpt(S.lr);
+                await save(); stats(); await preview(); postMessage({ type: "done", what: "reset" });
+                break;
+              case "export": {
+                const buf = GlasModel.toFile(await model.serialize());
+                postMessage({ type: "export", buf, step: model.cfg.step }, [buf]);
+                break;
+              }
+              case "import":
+                try {
+                  training = false; if (loop) await loop; loop = null;
+                  const nm = GlasModel.load(GlasModel.fromFile(m.buf)); model.dispose(); model = nm; model.makeOpt(S.lr);
+                  await save(); stats(); await preview(); postMessage({ type: "done", what: "import" });
+                } catch (err) { postMessage({ type: "error", error: err.message }); }
+                break;
+            }
+          };
+          GLASMENSCH_EOF
           cat > www/app.js <<'GLASMENSCH_EOF'
           "use strict";
           const $ = (s) => document.querySelector(s);
@@ -454,7 +585,7 @@ jobs:
 
           // ---------- Parameter ----------
           const P = {};
-          ["n", "size", "format", "seed", "trunc", "rate", "auto", "smooth", "width", "batch", "lr", "saveEvery", "dlRate", "ownClass"].forEach(id => {
+          ["n", "size", "format", "seed", "trunc", "rate", "auto", "smooth", "width", "batch", "lr", "saveEvery", "dlRate", "ownClass", "perf"].forEach(id => {
             const el = $("#" + id);
             const read = () => {
               P[id] = el.type === "checkbox" ? el.checked : el.type === "range" ? +el.value : el.value;
@@ -496,15 +627,6 @@ jobs:
           }
 
           // ---------- Speicher im Handy ----------
-          function idb(mode, fn) {
-            return new Promise((res, rej) => {
-              const rq = indexedDB.open("glasmensch", 1);
-              rq.onupgradeneeded = () => rq.result.createObjectStore("m");
-              rq.onerror = () => rej(rq.error);
-              rq.onsuccess = () => { const tx = rq.result.transaction("m", mode), r = fn(tx.objectStore("m")); tx.oncomplete = () => res(r && r.result); tx.onerror = () => rej(tx.error); };
-            });
-          }
-          const dbGet = (k) => idb("readonly", s => s.get(k)), dbPut = (k, v) => idb("readwrite", s => s.put(v, k));
           const blobToB64 = (blob) => new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(",")[1]); fr.onerror = rej; fr.readAsDataURL(blob); });
           async function saveFile(name, blob) {
             const Cap = window.Capacitor;
@@ -517,9 +639,7 @@ jobs:
           // =====================================================================
           //  Trainingsfotos: laufend aus frei nutzbaren Datensaetzen (Ringspeicher)
           // =====================================================================
-          const R = 128, BUF_CAP = 3000, PIX = R * R * 3;
-          const BUF = new Uint8Array(BUF_CAP * PIX), LAB = new Uint8Array(BUF_CAP);
-          let bufCount = 0, bufPos = 0;
+          const R = 128, PIX = R * R * 3;
           const cropCv = document.createElement("canvas"); cropCv.width = cropCv.height = R;
           const cropCtx = cropCv.getContext("2d", { willReadFrequently: true });
           const inCtx = $("#incoming").getContext("2d"); let inSlot = 0;
@@ -628,10 +748,9 @@ jobs:
               const s = Math.min(w, h) * (w > 200 && Math.abs(w - h) < 10 ? 0.8 : 1);
               cropCtx.drawImage(bmp, (w - s) / 2, (h - s) / 2, s, s, 0, 0, R, R);
             }
-            const d = cropCtx.getImageData(0, 0, R, R).data, off = bufPos * PIX;
-            for (let p = 0; p < R * R; p++) { BUF[off + p * 3] = d[p * 4]; BUF[off + p * 3 + 1] = d[p * 4 + 1]; BUF[off + p * 3 + 2] = d[p * 4 + 2]; }
-            LAB[bufPos] = label; bufPos = (bufPos + 1) % BUF_CAP; bufCount = Math.min(bufCount + 1, BUF_CAP);
-            model.cfg.downloaded++; model.cfg.classCount[label] = (model.cfg.classCount[label] || 0) + 1;
+            const d = cropCtx.getImageData(0, 0, R, R).data, px = new Uint8Array(PIX);
+            for (let p = 0; p < R * R; p++) { px[p * 3] = d[p * 4]; px[p * 3 + 1] = d[p * 4 + 1]; px[p * 3 + 2] = d[p * 4 + 2]; }
+            worker.postMessage({ type: "img", px, label }, [px.buffer]);
             inCtx.drawImage(cropCv, inSlot * R, 0, R, R); inSlot = (inSlot + 1) % 8;
           }
           async function loadOne(item) {
@@ -664,124 +783,83 @@ jobs:
             toast(`${n} eigene Fotos hinzugefügt`); updateStatus();
           };
 
-          function makeBatch(B) {
-            const x = new Float32Array(B * PIX), y = new Int32Array(B);
-            for (let b = 0; b < B; b++) {
-              const i = Math.floor(Math.random() * bufCount), off = i * PIX, flip = Math.random() < 0.5;
-              y[b] = LAB[i];
-              for (let yy = 0; yy < R; yy++) for (let xx = 0; xx < R; xx++) {
-                const s = off + (yy * R + (flip ? R - 1 - xx : xx)) * 3, d = b * PIX + (yy * R + xx) * 3;
-                x[d] = BUF[s] / 127.5 - 1; x[d + 1] = BUF[s + 1] / 127.5 - 1; x[d + 2] = BUF[s + 2] / 127.5 - 1;
+          // =====================================================================
+          //  Modell & Training (laeuft im eigenen Thread: trainer.js)
+          // =====================================================================
+          const worker = new Worker("trainer.js");
+          let M = null, training = false, wakeLock = null, ready = false, BUF_CAP = 0, genId = 1;
+          const pending = new Map(), waiters = {};
+          const PREV_Z = truncNormal(rng(42), 16 * 128, 1.5);
+          const settings = () => ({ batch: +P.batch, perf: P.perf, saveEvery: +P.saveEvery, lr: +P.lr });
+          const prevCtx = $("#preview").getContext("2d");
+          worker.onmessage = (e) => {
+            const m = e.data;
+            if (m.type === "ready") {
+              ready = true; BUF_CAP = m.bufCap;
+              $("#trainInfo").textContent = `Rechenwerk: ${m.backend === "webgl" ? m.gpu : "Prozessor (langsam)"} – Training läuft in einem eigenen Thread. ` +
+                `Die App hält die letzten ${fmt(BUF_CAP)} Fotos im Speicher und lädt laufend neue nach. Der Stand wird automatisch gespeichert. ` +
+                "Lass die App offen und das Handy am Ladekabel – im Hintergrund hält Android die App an.";
+            } else if (m.type === "stats") { M = m; updateStatus(); }
+            else if (m.type === "preview") {
+              const img = prevCtx.createImageData(8 * R, 2 * R);
+              for (let i = 0; i < 16; i++) for (let yy = 0; yy < R; yy++) {
+                const src = (i * R * R + yy * R) * 4, dst = (((i >> 3) * R + yy) * 8 * R + (i & 7) * R) * 4;
+                img.data.set(m.px.subarray(src, src + R * 4), dst);
               }
-            }
-            return [tf.tensor4d(x, [B, R, R, 3]), tf.tensor1d(y, "int32")];
-          }
-
-          // =====================================================================
-          //  Modell & Training
-          // =====================================================================
-          let model = null, training = false, wakeLock = null, loop = null;
-          const PREV_Y = Int32Array.from({ length: 16 }, (_, i) => i);
-          const PREV_Z = truncNormal(rng(42), 16 * GlasModel.ZDIM, 1.5);
+              prevCtx.putImageData(img, 0, 0);
+            } else if (m.type === "gen") { const cb = pending.get(m.id); pending.delete(m.id); if (cb) cb(m.px); }
+            else if (m.type === "export") saveFile(`glasmensch-${m.step}schritte.glasmensch`, new Blob([m.buf])).catch(err => toast("Export fehlgeschlagen: " + err.message));
+            else if (m.type === "error") toast("Fehler: " + m.error);
+            else if (m.type === "done") toast(m.what === "reset" ? "Neues Modell bei 0" : "Modell geladen");
+            else if (m.type === "stopped" && waiters.stop) { waiters.stop(); waiters.stop = null; }
+          };
+          worker.postMessage({ type: "init", nc: NC, width: +P.width, prevZ: PREV_Z, settings: settings() });
+          ["batch", "perf", "saveEvery", "lr"].forEach(id => $("#" + id).addEventListener("change", () => worker.postMessage({ type: "set", settings: settings() })));
 
           function updateStatus() {
-            if (!model) return;
-            const s = model.cfg.step, now = performance.now();
+            if (!M) return;
+            const c = M.cfg, s = c.step, now = performance.now();
             while (DL.times.length && now - DL.times[0] > 10000) DL.times.shift();
-            statusEl.textContent = `${training ? "Lernt" : s ? "Pausiert" : "Untrainiert"} · ${fmt(model.cfg.downloaded)} Fotos · Schritt ${fmt(s)}`;
+            statusEl.textContent = `${training ? "Lernt" : s ? "Pausiert" : "Untrainiert"} · ${fmt(c.downloaded)} Fotos · Schritt ${fmt(s)}`;
             document.body.classList.toggle("training", training);
-            $("#sDl").textContent = fmt(model.cfg.downloaded); $("#sDlRate").textContent = DL.on ? fmt(DL.times.length / 10, 1) : "–";
-            $("#sBuf").textContent = fmt(bufCount); $("#sStep").textContent = fmt(s); $("#sSeen").textContent = fmt(model.cfg.seen);
-            $("#sParams").textContent = fmt(model.params() / 1e6, 1) + " Mio.";
+            $("#sDl").textContent = fmt(c.downloaded); $("#sDlRate").textContent = DL.on ? fmt(DL.times.length / 10, 1) : "–";
+            $("#sBuf").textContent = fmt(M.bufCount); $("#sStep").textContent = fmt(s); $("#sSeen").textContent = fmt(c.seen);
+            $("#sSpeed").textContent = !training ? "–" : M.speed < 0 ? "wartet" : fmt(M.speed, 2);
+            if (M.d != null) { $("#sD").textContent = fmt(M.d, 3); $("#sG").textContent = fmt(M.g, 3); }
+            $("#sParams").textContent = fmt(M.params / 1e6, 1) + " Mio.";
             $("#trainBtn").textContent = training ? "Stopp" : s ? "Weiter lernen" : "Start";
-            $("#modelInfo").textContent = `GlasMensch-GAN, von 0 auf deinem Handy trainiert: ${fmt(model.params())} Parameter (Generator), ` +
-              `${fmt(model.cfg.downloaded)} Fotos geladen, ${fmt(model.cfg.seen)} Bilder gelernt, ${fmt(s)} Schritte. Auflösung ${R}×${R}.`;
+            $("#width").value = String(c.width);
+            $("#modelInfo").textContent = `GlasMensch-GAN, von 0 auf deinem Handy trainiert: ${fmt(M.params)} Parameter (Generator), ` +
+              `${fmt(c.downloaded)} Fotos geladen, ${fmt(c.seen)} Bilder gelernt, ${fmt(s)} Schritte. Auflösung ${R}×${R}.`;
           }
-          setInterval(() => { updateStatus(); sourceStatus(); }, 1000);
+          setInterval(sourceStatus, 1000);
+          document.addEventListener("visibilitychange", () => { if (document.hidden) worker.postMessage({ type: "save" }); });
 
-          async function drawPreview() {
-            const t = model.generate(PREV_Z, PREV_Y), d = await t.data(); t.dispose();
-            const ctx = $("#preview").getContext("2d"), img = ctx.createImageData(8 * R, 2 * R), A = R * R;
-            for (let i = 0; i < 16; i++) {
-              const gx = (i % 8) * R, gy = Math.floor(i / 8) * R;
-              for (let p = 0; p < A; p++) {
-                const o = ((gy + Math.floor(p / R)) * 8 * R + gx + (p % R)) * 4, s = (i * A + p) * 3;
-                img.data[o] = (d[s] + 1) * 127.5; img.data[o + 1] = (d[s + 1] + 1) * 127.5; img.data[o + 2] = (d[s + 2] + 1) * 127.5; img.data[o + 3] = 255;
-              }
-            }
-            ctx.putImageData(img, 0, 0);
-          }
-          async function save() { try { await dbPut("model", await model.serialize()); } catch (e) { console.warn("Speichern fehlgeschlagen", e); } }
-
-          async function trainLoop() {
-            let last = performance.now(), steps = 0;
-            while (training) {
-              if (bufCount < 64) { $("#sSpeed").textContent = "wartet auf Fotos"; await sleep(500); continue; }
-              const [x, y] = makeBatch(+P.batch), [d, g] = model.trainStep(x, y); x.dispose(); y.dispose();
-              steps++;
-              if (steps % 5 === 0) {                               // nur ab und zu auslesen, damit der Grafikchip durchgehend rechnet
-                const dv = (await d.data())[0], gv = (await g.data())[0];
-                $("#sD").textContent = fmt(dv, 3); $("#sG").textContent = fmt(gv, 3);
-              }
-              d.dispose(); g.dispose();
-              const now = performance.now();
-              if (now - last > 2000) { $("#sSpeed").textContent = fmt(steps * 1000 / (now - last), 2); last = now; steps = 0; }
-              if (model.cfg.step % 20 === 0) await drawPreview();
-              if (model.cfg.step % +P.saveEvery === 0) await save();
-              if (model.cfg.step % 2 === 0) await tf.nextFrame();
-            }
-            await save(); updateStatus();
-          }
           async function stopAll() {
+            if (!training) return;
             training = false; DL.on = false;
-            if (loop) await loop; loop = null;
+            await new Promise(r => { waiters.stop = r; worker.postMessage({ type: "stop" }); });
             if (wakeLock) { wakeLock.release().catch(() => { }); wakeLock = null; }
             updateStatus();
           }
           $("#trainBtn").onclick = async () => {
-            if (!model) return;
+            if (!ready) return;
             if (training) return stopAll();
             training = true; DL.on = true; updateStatus();
             try { wakeLock = await navigator.wakeLock?.request("screen"); } catch (e) { wakeLock = null; }
-            downloadLoop(); loop = trainLoop();
+            worker.postMessage({ type: "set", settings: settings() }); worker.postMessage({ type: "start" });
+            downloadLoop();
           };
-          async function replaceModel(m) {
-            await stopAll(); model && model.dispose(); model = m; model.makeOpt(+P.lr);
-            $("#width").value = String(model.cfg.width); P.width = $("#width").value;
-            updateStatus(); await save(); await drawPreview();
-          }
           $("#resetBtn").onclick = async () => {
             if (!confirm("Modell komplett löschen und mit zufälligen Gewichten bei 0 anfangen?")) return;
-            await replaceModel(new GlasModel(+P.width, R, NC));
+            await stopAll(); worker.postMessage({ type: "reset", width: +P.width });
           };
-          $("#exportBtn").onclick = async () => {
-            try { await saveFile(`glasmensch-${model.cfg.step}schritte.glasmensch`, new Blob([GlasModel.toFile(await model.serialize())])); }
-            catch (e) { toast("Export fehlgeschlagen: " + e.message); }
-          };
+          $("#exportBtn").onclick = () => worker.postMessage({ type: "export" });
           $("#importBtn").onclick = () => $("#importFile").click();
           $("#importFile").onchange = async (e) => {
             const f = e.target.files[0]; e.target.value = ""; if (!f) return;
-            try { await replaceModel(GlasModel.load(GlasModel.fromFile(await f.arrayBuffer()))); toast("Modell geladen"); }
-            catch (err) { toast("Laden fehlgeschlagen: " + err.message); }
+            await stopAll(); const buf = await f.arrayBuffer(); worker.postMessage({ type: "import", buf }, [buf]);
           };
-          $("#lr").addEventListener("change", () => model && model.makeOpt(+P.lr));
-          document.addEventListener("visibilitychange", () => { if (document.hidden && model) save(); });
-
-          (async function boot() {
-            try {
-              try { await tf.setBackend("webgl"); } catch (e) { await tf.setBackend("cpu"); }
-              await tf.ready();
-              const saved = await dbGet("model").catch(() => null);
-              model = saved ? GlasModel.load(saved) : new GlasModel(+P.width, R, NC);
-              model.makeOpt(+P.lr); $("#width").value = String(model.cfg.width);
-              updateStatus(); drawPreview();
-              const gl = tf.getBackend() === "webgl" ? (tf.backend().gpgpu && tf.backend().gpgpu.gl) : null;
-              let gpu = "Grafikchip (WebGL)";
-              try { const ext = gl && gl.getExtension("WEBGL_debug_renderer_info"); if (ext) gpu = gl.getParameter(ext.UNMASKED_RENDERER_WEBGL); } catch (e) { }
-              $("#trainInfo").textContent = `Rechenwerk: ${tf.getBackend() === "webgl" ? gpu : "Prozessor (langsam)"}. Die App hält die letzten ${fmt(BUF_CAP)} Fotos im Speicher ` +
-                "und lädt laufend neue nach. Der Stand wird automatisch gespeichert. Lass die App offen und das Handy am Ladekabel – im Hintergrund hält Android die App an.";
-            } catch (e) { statusEl.textContent = "Fehler: " + e.message; }
-          })();
 
           // =====================================================================
           //  Chat: Menschen erzeugen
@@ -820,11 +898,11 @@ jobs:
             ctx.drawImage(small, 0, 0, W, H);                      // ohne Weichzeichnen: jedes Pixel wird zu einem scharfen Block
             return new Promise(res => out.toBlob(b => res(b), "image/" + P.format, 0.95));
           }
-          async function gen(label, seed) {
-            const t = model.generate(truncNormal(rng(seed), GlasModel.ZDIM, P.trunc), Int32Array.from([label])), x = await t.data(); t.dispose();
-            const px = new Uint8ClampedArray(R * R * 4);
-            for (let p = 0; p < R * R; p++) { px[p * 4] = (x[p * 3] + 1) * 127.5; px[p * 4 + 1] = (x[p * 3 + 1] + 1) * 127.5; px[p * 4 + 2] = (x[p * 3 + 2] + 1) * 127.5; px[p * 4 + 3] = 255; }
-            return { px, label, seed };
+          function gen(label, seed) {
+            return new Promise(res => {
+              const id = genId++; pending.set(id, px => res({ px, label, seed }));
+              worker.postMessage({ type: "gen", id, label, z: truncNormal(rng(seed), 128, P.trunc) });
+            });
           }
           function addMsg(cls, html) {
             const m = document.createElement("div"); m.className = "msg " + cls;
@@ -834,12 +912,12 @@ jobs:
 
           let job = null;
           async function start(text) {
-            if (!model) { addMsg("ai", "Das Modell lädt noch – einen Moment."); return; }
+            if (!ready || !M) { addMsg("ai", "Das Modell lädt noch – einen Moment."); return; }
             addMsg("user", esc(text));
             const labels = parsePrompt(text), total = P.auto ? Infinity : P.n;
             const names = [...new Set(labels.map(k => CLASSES[k].de))].slice(0, 4).join(", ") + (labels.length > 4 ? " …" : "");
-            const untrained = labels.filter(k => !(model.cfg.classCount[k] > 0));
-            const hint = model.cfg.step < 5000 ? `<div class="meta">Ich bin erst ${fmt(model.cfg.step)} Schritte trainiert – je länger du mich lernen lässt, desto klarer werden die Menschen.</div>` : "";
+            const untrained = labels.filter(k => !(M.cfg.classCount[k] > 0));
+            const hint = M.cfg.step < 5000 ? `<div class="meta">Ich bin erst ${fmt(M.cfg.step)} Schritte trainiert – je länger du mich lernen lässt, desto klarer werden die Menschen.</div>` : "";
             const warn = untrained.length === labels.length ? `<div class="meta">Zu dieser Kategorie habe ich noch keine Fotos gesehen.</div>` : "";
             const m = addMsg("ai", `<div class="meta"><span class="live">${esc(names)}</span><span class="cnt">0 Bilder</span></div>${hint}${warn}<div class="imgs"></div>`);
             const grid = m.querySelector(".imgs"), cnt = m.querySelector(".cnt"), bubble = m.querySelector(".bubble");

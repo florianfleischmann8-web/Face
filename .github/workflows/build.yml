@@ -1,1038 +1,207 @@
-# =====================================================================
-#  GlasMensch – eigenes Bild-KI-Modell nur für Menschen, das DIREKT AUF
-#  DEM HANDY von 0 lernt (128x128, Grafikchip via TensorFlow.js)
-#  Ablage im Repo: .github/workflows/build.yml
-#  GitHub baut nur die App. Das Training startest du in der App:
-#  Sie lädt laufend Fotos (FairFace, CelebA, Wikimedia Commons) und lernt,
-#  bis du Stopp drückst. Kein Server, kein API-Key.
-# =====================================================================
-name: GlasMensch bauen
+name: Build APK
 
 on:
   push:
-    branches: [main, master]
   workflow_dispatch:
 
-permissions:
-  contents: read
-
 jobs:
-  app:
-    name: GlasMensch-App bauen
+  build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-      - uses: actions/setup-java@v4
+      - name: Projektdateien erzeugen
+        run: |
+          mkdir -p app/src/main/java/com/example/wifishare
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "WifiShare"
+          include ':app'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+          }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          android.useAndroidX=true
+          org.gradle.jvmargs=-Xmx2048m
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.example.wifishare'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "com.example.wifishare"
+                  minSdk 23
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+              <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+              <application android:label="WLAN weitergeben" android:allowBackup="true">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/example/wifishare/MainActivity.java <<'EOF'
+          package com.example.wifishare;
+
+          import android.app.Activity;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.net.wifi.WifiInfo;
+          import android.net.wifi.WifiManager;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+
+          public class MainActivity extends Activity {
+
+              private TextView status;
+
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+
+                  float d = getResources().getDisplayMetrics().density;
+                  int pad = (int) (16 * d);
+
+                  ScrollView scroll = new ScrollView(this);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setPadding(pad, pad, pad, pad);
+                  scroll.addView(root);
+
+                  TextView title = new TextView(this);
+                  title.setText("WLAN weitergeben");
+                  title.setTextSize(24);
+                  root.addView(title);
+
+                  status = new TextView(this);
+                  status.setTextSize(15);
+                  status.setPadding(0, pad, 0, pad);
+                  root.addView(status);
+
+                  Button refresh = new Button(this);
+                  refresh.setText("Status aktualisieren");
+                  refresh.setOnClickListener(v -> updateStatus());
+                  root.addView(refresh);
+
+                  Button hotspot = new Button(this);
+                  hotspot.setText("Hotspot-Einstellungen oeffnen");
+                  hotspot.setOnClickListener(v -> openTetherSettings());
+                  root.addView(hotspot);
+
+                  setContentView(scroll);
+                  updateStatus();
+              }
+
+              private void updateStatus() {
+                  StringBuilder sb = new StringBuilder();
+                  WifiManager wm = (WifiManager) getApplicationContext()
+                          .getSystemService(Context.WIFI_SERVICE);
+
+                  if (wm != null && wm.isWifiEnabled()) {
+                      WifiInfo info = wm.getConnectionInfo();
+                      String ssid = info != null ? info.getSSID() : null;
+                      if (ssid != null && !ssid.equals("<unknown ssid>")) {
+                          sb.append("Verbunden mit: ").append(ssid).append("\n\n");
+                      } else {
+                          sb.append("WLAN an (SSID verborgen ohne Standort-Freigabe).\n\n");
+                      }
+                  } else {
+                      sb.append("WLAN ist ausgeschaltet.\n\n");
+                  }
+
+                  if (Build.VERSION.SDK_INT >= 30 && wm != null) {
+                      if (wm.isStaApConcurrencySupported()) {
+                          sb.append("OK: Dieses Geraet kann gleichzeitig mit WLAN ");
+                          sb.append("verbunden sein UND einen Hotspot senden. ");
+                          sb.append("Der Hotspot leitet dein WLAN weiter - ohne mobile Daten.\n\n");
+                      } else {
+                          sb.append("ACHTUNG: Dieses Geraet kann NICHT gleichzeitig WLAN ");
+                          sb.append("und Hotspot. Beim Einschalten des Hotspots wird das WLAN ");
+                          sb.append("getrennt und mobile Daten werden genutzt.\n\n");
+                      }
+                  } else {
+                      sb.append("Android-Version zu alt zum sicheren Pruefen.\n\n");
+                  }
+
+                  sb.append("Oeffne die Hotspot-Einstellungen und schalte den Hotspot ein.");
+                  status.setText(sb.toString());
+              }
+
+              private void openTetherSettings() {
+                  try {
+                      Intent i = new Intent();
+                      i.setClassName("com.android.settings",
+                              "com.android.settings.TetherSettings");
+                      i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                      startActivity(i);
+                  } catch (Exception e) {
+                      try {
+                          startActivity(new Intent(
+                              android.provider.Settings.ACTION_WIRELESS_SETTINGS));
+                      } catch (Exception e2) {
+                          status.setText("Bitte manuell oeffnen: Einstellungen -> Hotspot.");
+                      }
+                  }
+              }
+          }
+          EOF
+
+      - name: JDK 17 einrichten
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: '17'
 
-      - name: App-Dateien schreiben
-        run: |
-          mkdir -p www
-          cat > www/index.html <<'GLASMENSCH_EOF'
-          <!doctype html>
-          <html lang="de">
-          <head>
-          <meta charset="utf-8">
-          <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-          <meta name="theme-color" content="#0b0f1e">
-          <title>GlasMensch</title>
-          <link rel="stylesheet" href="style.css">
-          </head>
-          <body>
-          <div class="bg" aria-hidden="true"><i class="b1"></i><i class="b2"></i><i class="b3"></i><i class="b4"></i></div>
+      - name: Android SDK einrichten
+        uses: android-actions/setup-android@v3
 
-          <header class="glass top">
-            <div class="logo"><span class="dot"></span><b>GlasMensch</b></div>
-            <button class="pill" id="trainOpen" type="button"><span class="tdot"></span><span id="status">Lädt …</span></button>
-          </header>
+      - name: SDK-Pakete installieren
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools"
 
-          <main id="chat">
-            <div class="msg ai">
-              <div class="glass bubble">
-                Hallo! Ich bin <b>GlasMensch</b>, ein eigenes neuronales Netz, das nur Menschen malt – und das <b>direkt auf deinem Handy</b> lernt.
-                Tippe oben rechts auf den Status und dann auf <b>Start</b>: Ich hole mir laufend Fotos von Menschen aus frei nutzbaren Datensätzen und trainiere damit, bis du Stopp sagst.
-                Danach kannst du hier Bilder erzeugen, z. B. <i>„ein schwarzer Mann“</i>, <i>„eine asiatische Frau“</i> oder <i>„eine Person im Anzug“</i>.
-                <div class="chips" id="chips"></div>
-              </div>
-            </div>
-          </main>
-
-          <footer class="composer-wrap">
-            <form class="glass composer" id="form" autocomplete="off">
-              <button type="button" class="icon" id="optBtn" title="Parameter" aria-label="Parameter">
-                <svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
-              </button>
-              <textarea id="prompt" rows="1" placeholder="Welchen Menschen soll ich malen?"></textarea>
-              <button type="submit" class="icon send" id="send" aria-label="Senden">
-                <svg viewBox="0 0 24 24" class="i-send"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
-                <svg viewBox="0 0 24 24" class="i-stop"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>
-              </button>
-            </form>
-          </footer>
-
-          <div class="sheet-bg" id="sheetBg"></div>
-          <section class="glass sheet" id="trainSheet" aria-label="Training">
-            <div class="grab"></div>
-            <h2>Training auf deinem Handy<button class="x" type="button" aria-label="Schließen">✕</button></h2>
-            <div class="row"><button class="btn primary" id="trainBtn" type="button">Start</button></div>
-            <div class="stats">
-              <div><b id="sDl">0</b><span>Fotos geladen</span></div>
-              <div><b id="sDlRate">–</b><span>Fotos/s</span></div>
-              <div><b id="sBuf">0</b><span>im Speicher</span></div>
-              <div><b id="sStep">0</b><span>Trainingsschritte</span></div>
-              <div><b id="sSpeed">–</b><span>Schritte/s</span></div>
-              <div><b id="sSeen">0</b><span>Bilder gelernt</span></div>
-              <div><b id="sD">–</b><span>D-Loss</span></div>
-              <div><b id="sG">–</b><span>G-Loss</span></div>
-              <div><b id="sParams">–</b><span>Parameter</span></div>
-            </div>
-            <div class="label">Live-Vorschau des Generators (128×128, unbearbeitete Pixel)</div>
-            <canvas id="preview" width="1024" height="256"></canvas>
-            <div class="label">Zuletzt geladene Trainingsfotos</div>
-            <canvas id="incoming" width="1024" height="128"></canvas>
-            <p class="note err" id="dlErr"></p>
-            <div class="label">Bildquellen</div>
-            <div id="sources" class="sources"></div>
-            <div class="grid">
-              <label>Leistung
-                <select id="perf"><option value="gentle">Schonend – Handy bleibt flüssig</option><option value="balanced" selected>Ausgewogen</option><option value="max">Maximal – alles aus dem Grafikchip</option></select></label>
-              <label>Fotos pro Sekunde laden<input type="range" id="dlRate" min="1" max="20" value="8"><output></output></label>
-              <label>Batchgröße (mehr = GPU stärker ausgelastet)
-                <select id="batch"><option selected>8</option><option>16</option><option>32</option><option>64</option></select></label>
-              <label>Lernrate
-                <select id="lr"><option value="0.0001">0.0001</option><option value="0.0002" selected>0.0002</option><option value="0.0003">0.0003</option></select></label>
-              <label>Modellgröße (gilt bei „Neu bei 0“)
-                <select id="width"><option value="16" selected>klein · 1,3 Mio.</option><option value="32">mittel · 4 Mio.</option><option value="64">groß · 13,6 Mio.</option></select></label>
-              <label>Automatisch speichern
-                <select id="saveEvery"><option value="100">alle 100 Schritte</option><option value="250" selected>alle 250 Schritte</option><option value="1000">alle 1000 Schritte</option></select></label>
-              <label>Eigene Fotos als
-                <select id="ownClass"><option value="face">Gesicht (Porträt)</option><option value="person">Ganze Person</option></select></label>
-            </div>
-            <div class="row"><button class="btn" id="ownBtn" type="button">Eigene Fotos hinzufügen</button></div>
-            <div class="row">
-              <button class="btn" id="exportBtn" type="button">Modell herunterladen</button>
-              <button class="btn" id="importBtn" type="button">Modell laden</button>
-            </div>
-            <div class="row"><button class="btn danger" id="resetBtn" type="button">Neu bei 0 anfangen</button></div>
-            <input type="file" id="ownFiles" accept="image/*" multiple hidden>
-            <input type="file" id="importFile" hidden>
-            <p class="note" id="trainInfo"></p>
-          </section>
-
-          <section class="glass sheet" id="sheet" aria-label="Parameter">
-            <div class="grab"></div>
-            <h2>Parameter<button class="x" type="button" aria-label="Schließen">✕</button></h2>
-            <div class="grid">
-              <label>Bilder pro Durchgang (n)<input type="range" id="n" min="1" max="10" value="4"><output></output></label>
-              <label>Anzeigegröße (size)
-                <select id="size"><option>128x128</option><option>256x256</option><option>512x512</option><option selected>1024x1024</option></select></label>
-              <label>Format (output_format)
-                <select id="format"><option selected>png</option><option>webp</option><option>jpeg</option></select></label>
-              <label>Seed (leer = zufällig)<input type="number" id="seed" placeholder="zufällig"></label>
-              <label>Truncation (Kreativität)<input type="range" id="trunc" min="0.2" max="3" step="0.1" value="1.0"><output></output></label>
-              <label>Bilder pro Sekunde<input type="range" id="rate" min="1" max="30" value="8"><output></output></label>
-              <label class="switch"><input type="checkbox" id="smooth"><span></span>Weichzeichnen beim Vergrößern (aus = echte Pixel)</label>
-              <label class="switch"><input type="checkbox" id="auto" checked><span></span>Auto-Stream (läuft weiter bis Stopp)</label>
-            </div>
-            <p class="note" id="modelInfo"></p>
-          </section>
-
-          <div class="lightbox" id="lightbox"><img id="lbImg" alt=""><div class="glass lb-bar"><span id="lbInfo"></span><button type="button" id="lbDl">Speichern</button></div></div>
-
-          <script src="app.js"></script>
-          </body>
-          </html>
-          GLASMENSCH_EOF
-          cat > www/style.css <<'GLASMENSCH_EOF'
-          :root {
-            --bg: #0b0f1e; --text: #f4f6ff; --muted: rgba(244,246,255,.62);
-            --glass: rgba(255,255,255,.10); --glass-strong: rgba(255,255,255,.16);
-            --edge: rgba(255,255,255,.28); --edge-low: rgba(255,255,255,.06);
-            --accent: #8ab4ff; --accent2: #c79bff;
-            --blur: saturate(180%) blur(22px);
-            --r: 26px;
-          }
-          @media (prefers-color-scheme: light) {
-            :root { --bg: #e9eefb; --text: #0e1330; --muted: rgba(14,19,48,.6);
-              --glass: rgba(255,255,255,.45); --glass-strong: rgba(255,255,255,.62);
-              --edge: rgba(255,255,255,.9); --edge-low: rgba(14,19,48,.06); }
-          }
-          * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-          html, body { height: 100%; margin: 0; }
-          body { background: var(--bg); color: var(--text); font: 16px/1.45 -apple-system, "SF Pro Text", system-ui, "Segoe UI", Roboto, sans-serif;
-            display: flex; flex-direction: column; overflow: hidden; }
-
-          /* Lebendiger Hintergrund – damit das Glas etwas zum Brechen hat */
-          .bg { position: fixed; inset: 0; z-index: -1; overflow: hidden; }
-          .bg i { position: absolute; width: 60vmax; height: 60vmax; border-radius: 50%; filter: blur(60px); opacity: .55; animation: float 22s ease-in-out infinite alternate; }
-          .b1 { background: radial-gradient(circle, #5b7cff, transparent 65%); top: -20vmax; left: -15vmax; }
-          .b2 { background: radial-gradient(circle, #ff6fb1, transparent 65%); bottom: -25vmax; right: -20vmax; animation-delay: -6s !important; }
-          .b3 { background: radial-gradient(circle, #31e0c2, transparent 65%); top: 30%; left: 40%; width: 40vmax !important; height: 40vmax !important; animation-delay: -12s !important; }
-          .b4 { background: radial-gradient(circle, #ffb35c, transparent 65%); top: 55%; left: -10vmax; width: 35vmax !important; height: 35vmax !important; animation-delay: -3s !important; }
-          @keyframes float { to { transform: translate(8vmax, -6vmax) scale(1.15) rotate(20deg); } }
-
-          /* Liquid Glass */
-          .glass { position: relative; background: linear-gradient(135deg, var(--glass-strong), var(--glass));
-            -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur);
-            border: 1px solid var(--edge-low); border-radius: var(--r);
-            box-shadow: inset 0 1px 0 var(--edge), inset 0 -1px 0 rgba(255,255,255,.05), inset 0 0 22px rgba(255,255,255,.06), 0 10px 40px rgba(0,0,0,.25); }
-          .glass::before { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
-            background: radial-gradient(120% 60% at 10% 0%, rgba(255,255,255,.35), transparent 40%), radial-gradient(80% 50% at 100% 100%, rgba(255,255,255,.12), transparent 50%);
-            mix-blend-mode: overlay; }
-
-          .top { margin: max(12px, env(safe-area-inset-top)) 16px 0; padding: 10px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; border-radius: 999px; }
-          .logo { display: flex; align-items: center; gap: 10px; font-size: 17px; letter-spacing: .2px; }
-          .dot { width: 14px; height: 14px; border-radius: 50%; background: conic-gradient(from 0deg, var(--accent), var(--accent2), #31e0c2, var(--accent)); box-shadow: 0 0 14px var(--accent); }
-          .pill { font: inherit; font-size: 12.5px; color: var(--text); display: inline-flex; align-items: center; gap: 8px; padding: 7px 12px; border-radius: 999px; border: 0; cursor: pointer;
-            background: var(--glass); box-shadow: inset 0 1px 0 var(--edge); max-width: 62%; text-align: left; }
-          .tdot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
-          .training .tdot { background: #31e0c2; box-shadow: 0 0 8px #31e0c2; animation: blink 1s infinite; }
-          .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px; }
-          .stats div { background: var(--glass); border-radius: 16px; padding: 8px 10px; box-shadow: inset 0 1px 0 var(--edge); display: flex; flex-direction: column; }
-          .stats b { font-size: 17px; font-variant-numeric: tabular-nums; } .stats span { font-size: 11.5px; color: var(--muted); }
-          #preview { width: 100%; image-rendering: pixelated; border-radius: 16px; background: rgba(0,0,0,.25); display: block; }
-          .cls { font-size: 10.5px; color: var(--muted); text-align: center; margin: 4px 0 12px; }
-          .row { display: flex; gap: 10px; margin-bottom: 14px; }
-          .btn { flex: 1; font: inherit; font-weight: 600; font-size: 15px; padding: 12px; border-radius: 999px; border: 0; cursor: pointer; color: var(--text);
-            background: var(--glass); box-shadow: inset 0 1px 0 var(--edge); }
-          .btn.primary { background: linear-gradient(135deg, var(--accent), var(--accent2)); color: #0b0f1e; }
-          .btn:active { transform: scale(.97); }
-
-          #chat { flex: 1; overflow-y: auto; padding: 16px 16px 8px; display: flex; flex-direction: column; gap: 14px; scroll-behavior: smooth; }
-          .msg { display: flex; max-width: 100%; animation: pop .35s cubic-bezier(.2,.9,.3,1.3); }
-          .msg.user { justify-content: flex-end; }
-          .bubble { padding: 12px 16px; max-width: min(640px, 92%); }
-          .msg.user .bubble { background: linear-gradient(135deg, rgba(138,180,255,.55), rgba(199,155,255,.45)); border-bottom-right-radius: 8px; }
-          .msg.ai .bubble { border-bottom-left-radius: 8px; width: min(640px, 92%); }
-          @keyframes pop { from { opacity: 0; transform: translateY(10px) scale(.97); } }
-
-          .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-          .chip { font: inherit; font-size: 13.5px; color: var(--text); padding: 6px 12px; border-radius: 999px; cursor: pointer;
-            background: var(--glass); border: 1px solid var(--edge-low); box-shadow: inset 0 1px 0 var(--edge); }
-          .chip:active { transform: scale(.96); }
-
-          .meta { font-size: 12.5px; color: var(--muted); margin-bottom: 8px; display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-          .live { display: inline-flex; align-items: center; gap: 6px; }
-          .live::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #ff5c7a; box-shadow: 0 0 8px #ff5c7a; animation: blink 1s infinite; }
-          .done .live::before { background: #31e0c2; box-shadow: none; animation: none; }
-          @keyframes blink { 50% { opacity: .3; } }
-          .imgs { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; }
-          .imgs img { width: 100%; aspect-ratio: var(--ar, 1); object-fit: cover; border-radius: 14px; display: block; cursor: zoom-in;
-            background: repeating-conic-gradient(rgba(255,255,255,.08) 0 25%, transparent 0 50%) 0 0/16px 16px;
-            box-shadow: inset 0 0 0 1px var(--edge-low); animation: pop .3s ease-out; }
-
-          .composer-wrap { padding: 8px 16px max(14px, env(safe-area-inset-bottom)); }
-          .composer { display: flex; align-items: flex-end; gap: 8px; padding: 8px; border-radius: 30px; max-width: 760px; margin: 0 auto; }
-          .composer textarea { flex: 1; min-width: 0; resize: none; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; padding: 10px 4px; max-height: 140px; }
-          .composer textarea::placeholder { color: var(--muted); }
-          .icon { flex: none; width: 42px; height: 42px; border-radius: 50%; border: 0; display: grid; place-items: center; cursor: pointer; color: var(--text);
-            background: var(--glass); box-shadow: inset 0 1px 0 var(--edge); transition: transform .15s; }
-          .icon:active { transform: scale(.92); }
-          .icon svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-          .send { background: linear-gradient(135deg, var(--accent), var(--accent2)); color: #0b0f1e; }
-          .send .i-stop { display: none; fill: currentColor; stroke: none; }
-          .running .send .i-send { display: none; } .running .send .i-stop { display: block; }
-
-          .sheet-bg { position: fixed; inset: 0; background: rgba(0,0,0,.25); opacity: 0; pointer-events: none; transition: opacity .3s; }
-          .sheet { position: fixed; left: 50%; bottom: 0; width: min(560px, 100%); max-height: 82vh; overflow-y: auto; transform: translate(-50%, 105%);
-            transition: transform .45s cubic-bezier(.2,.9,.3,1.05); border-radius: 30px 30px 0 0; padding: 10px 20px max(20px, env(safe-area-inset-bottom)); z-index: 5; }
-          .sheet.show { transform: translate(-50%, 0); } .open .sheet-bg { opacity: 1; pointer-events: auto; }
-          .grab { width: 40px; height: 5px; border-radius: 3px; background: var(--muted); margin: 0 auto 8px; opacity: .6; }
-          .sheet h2 { margin: 4px 0 14px; font-size: 18px; display: flex; justify-content: space-between; align-items: center; }
-          .x { font: inherit; font-size: 15px; width: 34px; height: 34px; border-radius: 50%; border: 0; cursor: pointer; color: var(--text); background: var(--glass); box-shadow: inset 0 1px 0 var(--edge); }
-          .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 14px; }
-          .grid label { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--muted); position: relative; }
-          .grid output { position: absolute; right: 0; top: 0; color: var(--text); }
-          .grid select, .grid input[type=number] { font: inherit; font-size: 14px; color: var(--text); background: var(--glass); border: 1px solid var(--edge-low);
-            border-radius: 14px; padding: 9px 10px; outline: 0; box-shadow: inset 0 1px 0 var(--edge); width: 100%; }
-          .grid select option { color: #111; }
-          input[type=range] { width: 100%; accent-color: var(--accent); }
-          .switch { grid-column: 1 / -1; flex-direction: row !important; align-items: center; gap: 10px !important; color: var(--text) !important; font-size: 14px !important; }
-          .switch input { display: none; }
-          .switch span { width: 46px; height: 28px; border-radius: 999px; background: var(--glass-strong); position: relative; box-shadow: inset 0 1px 0 var(--edge); transition: background .2s; flex: none; }
-          .switch span::after { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; transition: transform .25s; box-shadow: 0 2px 6px rgba(0,0,0,.3); }
-          .switch input:checked + span { background: linear-gradient(135deg, var(--accent), var(--accent2)); }
-          .switch input:checked + span::after { transform: translateX(18px); }
-          .note { font-size: 12px; color: var(--muted); margin: 14px 0 0; }
-
-          .lightbox { position: fixed; inset: 0; z-index: 9; display: none; place-items: center; background: rgba(5,8,20,.6); -webkit-backdrop-filter: blur(18px); backdrop-filter: blur(18px); padding: 16px; }
-          .lightbox.show { display: grid; }
-          .lightbox img { max-width: 100%; max-height: 78vh; border-radius: 22px; image-rendering: auto; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
-          .lb-bar { position: absolute; bottom: max(20px, env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); display: flex; gap: 14px; align-items: center; padding: 8px 8px 8px 16px; border-radius: 999px; font-size: 13px; white-space: nowrap; }
-          .lb-bar button { font: inherit; border: 0; cursor: pointer; color: #0b0f1e; background: linear-gradient(135deg, var(--accent), var(--accent2)); padding: 8px 14px; border-radius: 999px; font-weight: 600; }
-
-          @media (max-width: 420px) { .grid { grid-template-columns: 1fr; } }
-          @media (prefers-reduced-motion: reduce) { .bg i, .msg, .imgs img { animation: none; } }
-          .btn.danger { color: #ff8fa3; }
-          .label { font-size: 11.5px; color: var(--muted); margin: 4px 0 6px; }
-          #incoming { width: 100%; image-rendering: pixelated; border-radius: 10px; background: rgba(0,0,0,.25); display: block; margin-bottom: 6px; }
-          .note.err { color: #ff8fa3; min-height: 0; margin: 0 0 10px; }
-          .note.err:empty { display: none; }
-          .toast { position: fixed; left: 50%; top: max(80px, calc(env(safe-area-inset-top) + 70px)); transform: translateX(-50%); z-index: 20; padding: 10px 16px; border-radius: 999px; font-size: 14px; animation: pop .3s; }
-          .sources { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
-          .src { display: flex; gap: 10px; align-items: flex-start; background: var(--glass); border-radius: 16px; padding: 10px 12px; box-shadow: inset 0 1px 0 var(--edge); font-size: 13.5px; }
-          .src input { margin-top: 3px; accent-color: var(--accent); width: 18px; height: 18px; flex: none; }
-          .src small { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
-          .src .ok { color: #31e0c2; } .src .bad { color: #ff8fa3; }
-          #incoming { height: auto; }
-          .px .imgs img, .px #lbImg { image-rendering: pixelated; }
-          .lb-bar { max-width: calc(100vw - 32px); }
-          #lbInfo { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-
-          /* Waehrend des Trainings: Glas-Effekte reduzieren, damit der Grafikchip frei fuer die KI ist */
-          body.training .bg i { animation: none; }
-          body.training .glass { -webkit-backdrop-filter: none; backdrop-filter: none; background: rgba(22, 26, 44, .94); }
-          @media (prefers-color-scheme: light) { body.training .glass { background: rgba(240, 243, 252, .96); } }
-          body.training .glass::before { display: none; }
-          GLASMENSCH_EOF
-          cat > www/model.js <<'GLASMENSCH_EOF'
-          // GlasMensch-Modell: klassen-konditioniertes GAN, das IN DER APP von 0 trainiert wird (TensorFlow.js auf dem Grafikchip).
-          // Generator: Zufallsvektor z(128) + Kategorie -> 4x4 -> ... -> 128x128 Farbbild. Diskriminator mit Projektion (echt/erzeugt).
-          (function (root) {
-            const ZDIM = 128;
-
-            function GlasModel(width, res, nc) {
-              res = res || 128; nc = nc || 1;
-              this.cfg = { width, res, nc, step: 0, seen: 0, downloaded: 0, classCount: new Array(nc).fill(0), created: Date.now() };
-              this.v = {}; this.ema = {}; this.rs = {};
-              const w = width, v = this.v, nUp = Math.log2(res / 4);
-              const N = (shape, std = 0.02) => tf.variable(tf.randomNormal(shape, 0, std));
-              const Z = (n) => tf.variable(tf.zeros([n])), O = (n) => tf.variable(tf.ones([n]));
-              let c = w * 2 ** (nUp - 1);
-              this.gCh = [c];
-              v["g.fc.w"] = N([ZDIM + nc, 16 * c]); v["g.fc.b"] = Z(16 * c); v["g.bn0.g"] = O(c); v["g.bn0.b"] = Z(c);
-              for (let k = 1; k <= nUp; k++) {
-                const co = Math.max(8, c / 2);
-                v[`g.up${k}.w`] = N([4, 4, co, c]); v[`g.up${k}.b`] = Z(co); v[`g.bn${k}.g`] = O(co); v[`g.bn${k}.b`] = Z(co);
-                c = co; this.gCh.push(c);
-              }
-              v["g.out.w"] = N([3, 3, c, 3]); v["g.out.b"] = Z(3);
-              let ci = 3; c = Math.max(8, w / 2);
-              this.dCh = [];
-              for (let k = 1; k <= nUp; k++) {
-                v[`d.c${k}.w`] = N([4, 4, ci, c]); v[`d.c${k}.b`] = Z(c);
-                if (k > 1) { v[`d.bn${k}.g`] = O(c); v[`d.bn${k}.b`] = Z(c); }
-                this.dCh.push(c); ci = c; c = Math.min(c * 2, w * 16);
-              }
-              v["d.lin.w"] = N([ci, 1]); v["d.lin.b"] = Z(1); v["d.emb"] = N([nc, ci]);
-              for (const k in v) if (k.startsWith("g.")) this.ema[k] = tf.variable(v[k].clone(), false);
-              this.gCh.forEach((ch, k) => { this.rs[`bn${k}.m`] = tf.variable(tf.zeros([ch]), false); this.rs[`bn${k}.v`] = tf.variable(tf.ones([ch]), false); });
-              this.nUp = nUp;
-              this.gVars = Object.keys(v).filter(k => k.startsWith("g.")).map(k => v[k]);
-              this.dVars = Object.keys(v).filter(k => k.startsWith("d.")).map(k => v[k]);
-              this.makeOpt();
-            }
-
-            GlasModel.prototype.makeOpt = function (lr = 2e-4) {
-              if (this.optG) { this.optG.dispose(); this.optD.dispose(); }
-              this.optG = tf.train.adam(lr, 0.5, 0.999); this.optD = tf.train.adam(lr * 2, 0.5, 0.999);
-            };
-            GlasModel.prototype.params = function (prefix = "g.") {
-              return Object.keys(this.v).filter(k => k.startsWith(prefix)).reduce((s, k) => s + this.v[k].size, 0);
-            };
-
-            function bn(x, g, b, mode, name, stats, rs) {
-              let mean, variance;
-              if (mode === "train") {
-                const m = tf.moments(x, [0, 1, 2]); mean = m.mean; variance = m.variance;
-                if (stats && name) stats.push([name, tf.keep(mean), tf.keep(variance)]);
-              } else { mean = rs[name + ".m"]; variance = rs[name + ".v"]; }
-              return tf.batchNorm(x, mean, variance, b, g, 1e-5);
-            }
-
-            GlasModel.prototype.G = function (z, y1h, W, mode, stats) {
-              const B = z.shape[0], rs = this.rs;
-              let h = tf.add(tf.matMul(tf.concat([z, y1h], 1), W["g.fc.w"]), W["g.fc.b"]).reshape([B, 4, 4, this.gCh[0]]);
-              h = tf.relu(bn(h, W["g.bn0.g"], W["g.bn0.b"], mode, "bn0", stats, rs));
-              let hw = 4;
-              for (let k = 1; k <= this.nUp; k++) {
-                hw *= 2;
-                h = tf.add(tf.conv2dTranspose(h, W[`g.up${k}.w`], [B, hw, hw, this.gCh[k]], 2, "same"), W[`g.up${k}.b`]);
-                h = tf.relu(bn(h, W[`g.bn${k}.g`], W[`g.bn${k}.b`], mode, "bn" + k, stats, rs));
-              }
-              return tf.tanh(tf.add(tf.conv2d(h, W["g.out.w"], 1, "same"), W["g.out.b"]));
-            };
-
-            GlasModel.prototype.D = function (x, y1h) {
-              const v = this.v; let h = x;
-              for (let k = 1; k <= this.nUp; k++) {
-                h = tf.add(tf.conv2d(h, v[`d.c${k}.w`], 2, "same"), v[`d.c${k}.b`]);
-                if (k > 1) h = bn(h, v[`d.bn${k}.g`], v[`d.bn${k}.b`], "train");
-                h = tf.leakyRelu(h, 0.2);
-              }
-              h = tf.mean(h, [1, 2]);
-              const proj = tf.sum(tf.mul(h, tf.matMul(y1h, v["d.emb"])), 1);
-              return tf.add(tf.add(tf.matMul(h, v["d.lin.w"]), v["d.lin.b"]).reshape([-1]), proj);
-            };
-
-            // Ein Trainingsschritt. xReal: [B,R,R,3] in [-1,1], yReal: Int32 [B]
-            GlasModel.prototype.trainStep = function (xReal, yReal) {
-              const B = xReal.shape[0], v = this.v, sp = tf.softplus, nc = this.cfg.nc;
-              const yR = tf.tidy(() => tf.oneHot(yReal, nc).toFloat());
-              const yF = yR.clone();                                         // erzeugte Bilder mit derselben Kategorien-Mischung
-              const z = tf.randomNormal([B, ZDIM]);
-              const fake = tf.tidy(() => this.G(z, yF, v, "train", null));
-              const dLoss = this.optD.minimize(() => {
-                const lr = this.D(xReal, yR), lf = this.D(fake, yF);
-                return tf.add(tf.mean(tf.add(tf.mul(0.9, sp(tf.neg(lr))), tf.mul(0.1, sp(lr)))), tf.mean(sp(lf)));
-              }, true, this.dVars);
-              const stats = [];
-              const gLoss = this.optG.minimize(() => tf.mean(sp(tf.neg(this.D(this.G(z, yF, v, "train", stats), yF)))), true, this.gVars);
-              tf.tidy(() => {
-                for (const [n, m, va] of stats) {
-                  this.rs[n + ".m"].assign(tf.add(tf.mul(this.rs[n + ".m"], 0.95), tf.mul(m, 0.05)));
-                  this.rs[n + ".v"].assign(tf.add(tf.mul(this.rs[n + ".v"], 0.95), tf.mul(va, 0.05)));
-                }
-                const beta = this.cfg.step < 1000 ? 0 : 0.999;
-                for (const k in this.ema) this.ema[k].assign(tf.add(tf.mul(this.ema[k], beta), tf.mul(v[k], 1 - beta)));
-              });
-              stats.forEach(([, m, va]) => { m.dispose(); va.dispose(); });
-              [yR, yF, z, fake].forEach(t => t.dispose());
-              this.cfg.step++; this.cfg.seen += B;
-              return [dLoss, gLoss];
-            };
-
-            // zs: Float32Array(n*ZDIM), labels: Int32Array(n) -> Tensor [n,R,R,3] in [-1,1]
-            GlasModel.prototype.generate = function (zs, labels) {
-              return tf.tidy(() => {
-                const n = labels.length;
-                return this.G(tf.tensor2d(zs, [n, ZDIM]), tf.oneHot(tf.tensor1d(labels, "int32"), this.cfg.nc).toFloat(), this.ema, "eval", null);
-              });
-            };
-
-            // ---- Speichern / Laden ----
-            GlasModel.prototype.serialize = async function () {
-              const t = {};
-              const put = async (pre, src) => { for (const k in src) t[pre + k] = { shape: src[k].shape, data: await src[k].data() }; };
-              await put("v:", this.v); await put("e:", this.ema); await put("r:", this.rs);
-              return { cfg: JSON.parse(JSON.stringify(this.cfg)), t };
-            };
-            GlasModel.load = function (obj) {
-              const c = obj.cfg, m = new GlasModel(c.width, c.res, c.nc); m.cfg = { ...m.cfg, ...c };
-              const set = (pre, dst) => { for (const k in dst) { const s = obj.t[pre + k]; if (s) dst[k].assign(tf.tensor(s.data, s.shape)); } };
-              tf.tidy(() => { set("v:", m.v); set("e:", m.ema); set("r:", m.rs); });
-              return m;
-            };
-            GlasModel.toFile = function (obj) {
-              const keys = Object.keys(obj.t), index = []; let off = 0;
-              for (const k of keys) { index.push({ k, shape: obj.t[k].shape, off }); off += obj.t[k].data.length; }
-              const json = new TextEncoder().encode(JSON.stringify({ format: "glasmensch-gan", zdim: ZDIM, cfg: obj.cfg, index }));
-              const head = 10 + 4 + json.length, pad = (4 - head % 4) % 4;
-              const buf = new ArrayBuffer(head + pad + off * 4), u8 = new Uint8Array(buf);
-              u8.set(new TextEncoder().encode("GLASMENSCH"), 0); new DataView(buf).setUint32(10, json.length + pad, true);
-              u8.set(json, 14); u8.fill(32, 14 + json.length, head + pad);
-              const f = new Float32Array(buf, head + pad);
-              for (const e of index) f.set(obj.t[e.k].data, e.off);
-              return buf;
-            };
-            GlasModel.fromFile = function (buf) {
-              const u8 = new Uint8Array(buf);
-              if (new TextDecoder().decode(u8.subarray(0, 10)) !== "GLASMENSCH") throw new Error("Keine GlasMensch-Modelldatei");
-              const n = new DataView(buf).getUint32(10, true), meta = JSON.parse(new TextDecoder().decode(u8.subarray(14, 14 + n)));
-              const f = new Float32Array(buf.slice(14 + n)), t = {};
-              for (const e of meta.index) { const len = e.shape.reduce((a, b) => a * b, 1); t[e.k] = { shape: e.shape, data: f.subarray(e.off, e.off + len) }; }
-              return { cfg: meta.cfg, t };
-            };
-            GlasModel.prototype.dispose = function () {
-              for (const src of [this.v, this.ema, this.rs]) for (const k in src) src[k].dispose();
-              this.optG.dispose(); this.optD.dispose();
-            };
-
-            GlasModel.ZDIM = ZDIM;
-            root.GlasModel = GlasModel;
-            if (typeof module !== "undefined") module.exports = GlasModel;
-          })(typeof self !== "undefined" ? self : globalThis);
-          GLASMENSCH_EOF
-          cat > www/trainer.js <<'GLASMENSCH_EOF'
-          // GlasMensch-Trainer: laeuft in einem eigenen Thread, damit die Bedienung fluessig bleibt.
-          // Haelt das Modell und den Fotospeicher, trainiert auf dem Grafikchip und erzeugt Bilder fuer den Chat.
-          importScripts("tf.min.js", "model.js");
-          const R = 128, PIX = R * R * 3, BUF_CAP = 3000;
-          const BUF = new Uint8Array(BUF_CAP * PIX), LAB = new Uint8Array(BUF_CAP);
-          let bufCount = 0, bufPos = 0, model = null, training = false, loop = null, NC = 16;
-          const S = { batch: 16, perf: "balanced", saveEvery: 250, lr: 2e-4 };
-          const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-
-          function idb(mode, fn) {
-            return new Promise((res, rej) => {
-              const rq = indexedDB.open("glasmensch-modell", 2);
-              rq.onupgradeneeded = () => { if (!rq.result.objectStoreNames.contains("m")) rq.result.createObjectStore("m"); };
-              rq.onerror = () => rej(rq.error);
-              rq.onsuccess = () => {
-                try {
-                  const db = rq.result, tx = db.transaction("m", mode), r = fn(tx.objectStore("m"));
-                  tx.oncomplete = () => { db.close(); res(r && r.result); }; tx.onerror = () => { db.close(); rej(tx.error); };
-                } catch (e) { rej(e); }
-              };
-            });
-          }
-          async function save() { try { const o = await model.serialize(); await idb("readwrite", s => s.put(o, "model")); } catch (e) { postMessage({ type: "error", error: "Speichern: " + e.message }); } }
-
-          function rgba(d, n) {                                   // Tensor-Daten [-1,1] -> RGBA-Bytes
-            const px = new Uint8ClampedArray(n * R * R * 4);
-            for (let p = 0; p < n * R * R; p++) { px[p * 4] = (d[p * 3] + 1) * 127.5; px[p * 4 + 1] = (d[p * 3 + 1] + 1) * 127.5; px[p * 4 + 2] = (d[p * 3 + 2] + 1) * 127.5; px[p * 4 + 3] = 255; }
-            return px;
-          }
-          function makeBatch(B) {
-            const x = new Float32Array(B * PIX), y = new Int32Array(B);
-            for (let b = 0; b < B; b++) {
-              const i = Math.floor(Math.random() * bufCount), off = i * PIX, flip = Math.random() < 0.5;
-              y[b] = LAB[i];
-              for (let yy = 0; yy < R; yy++) for (let xx = 0; xx < R; xx++) {
-                const s = off + (yy * R + (flip ? R - 1 - xx : xx)) * 3, d = b * PIX + (yy * R + xx) * 3;
-                x[d] = BUF[s] / 127.5 - 1; x[d + 1] = BUF[s + 1] / 127.5 - 1; x[d + 2] = BUF[s + 2] / 127.5 - 1;
-              }
-            }
-            return [tf.tensor4d(x, [B, R, R, 3]), tf.tensor1d(y, "int32")];
-          }
-          let PREV_Z = null; const PREV_Y = Int32Array.from({ length: 16 }, (_, i) => i);
-          async function preview() {
-            const t = model.generate(PREV_Z, PREV_Y), d = await t.data(); t.dispose();
-            const px = rgba(d, 16); postMessage({ type: "preview", px }, [px.buffer]);
-          }
-          let stat = { speed: 0, d: null, g: null };
-          function stats() { postMessage({ type: "stats", cfg: model.cfg, bufCount, training, params: model.params(), ...stat }); }
-
-          async function trainLoop() {
-            let last = performance.now(), steps = 0;
-            while (training) {
-              if (bufCount < 64) { stat.speed = -1; await sleep(500); continue; }
-              const t0 = performance.now();
-              const [x, y] = makeBatch(S.batch), [d, g] = model.trainStep(x, y); x.dispose(); y.dispose();
-              stat.d = (await d.data())[0]; stat.g = (await g.data())[0]; d.dispose(); g.dispose();   // wartet auf den Grafikchip
-              steps++;
-              const now = performance.now(), dt = now - t0;
-              if (now - last > 2000) { stat.speed = steps * 1000 / (now - last); last = now; steps = 0; }
-              if (model.cfg.step % 25 === 0) await preview();
-              if (model.cfg.step % S.saveEvery === 0) await save();
-              // Leistung: Pausen lassen dem Grafikchip Luft fuer die Bedienoberflaeche
-              await sleep(S.perf === "max" ? 0 : S.perf === "balanced" ? dt * 0.6 : dt * 2);
-            }
-            await save(); stats();
-          }
-
-          onmessage = async (e) => {
-            const m = e.data;
-            switch (m.type) {
-              case "init": {
-                NC = m.nc; Object.assign(S, m.settings || {});
-                try { await tf.setBackend("webgl"); } catch (err) { await tf.setBackend("cpu"); }
-                await tf.ready();
-                let gpu = tf.getBackend();
-                try { const gl = tf.backend().gpgpu.gl, ext = gl.getExtension("WEBGL_debug_renderer_info"); if (ext) gpu = gl.getParameter(ext.UNMASKED_RENDERER_WEBGL); } catch (err) { }
-                const saved = await idb("readonly", s => s.get("model")).catch(() => null);
-                model = saved ? GlasModel.load(saved) : new GlasModel(m.width, R, NC); model.makeOpt(S.lr);
-                PREV_Z = m.prevZ;
-                postMessage({ type: "ready", backend: tf.getBackend(), gpu, bufCap: BUF_CAP }); stats(); preview();
-                setInterval(() => model && stats(), 1000);
-                break;
-              }
-              case "img":
-                BUF.set(m.px, bufPos * PIX); LAB[bufPos] = m.label; bufPos = (bufPos + 1) % BUF_CAP; bufCount = Math.min(bufCount + 1, BUF_CAP);
-                model.cfg.downloaded++; model.cfg.classCount[m.label] = (model.cfg.classCount[m.label] || 0) + 1;
-                break;
-              case "save":
-                if (model) await save();
-                break;
-              case "set":
-                Object.assign(S, m.settings); if (m.settings.lr) model.makeOpt(S.lr);
-                break;
-              case "start":
-                if (!training) { training = true; loop = trainLoop(); } stats();
-                break;
-              case "stop":
-                training = false; if (loop) await loop; loop = null; postMessage({ type: "stopped" });
-                break;
-              case "gen": {
-                const t = model.generate(m.z, Int32Array.from([m.label])), d = await t.data(); t.dispose();
-                const px = rgba(d, 1); postMessage({ type: "gen", id: m.id, px }, [px.buffer]);
-                break;
-              }
-              case "reset":
-                training = false; if (loop) await loop; loop = null;
-                model.dispose(); model = new GlasModel(m.width, R, NC); model.makeOpt(S.lr);
-                await save(); stats(); await preview(); postMessage({ type: "done", what: "reset" });
-                break;
-              case "export": {
-                const buf = GlasModel.toFile(await model.serialize());
-                postMessage({ type: "export", buf, step: model.cfg.step }, [buf]);
-                break;
-              }
-              case "import":
-                try {
-                  training = false; if (loop) await loop; loop = null;
-                  const nm = GlasModel.load(GlasModel.fromFile(m.buf)); model.dispose(); model = nm; model.makeOpt(S.lr);
-                  await save(); stats(); await preview(); postMessage({ type: "done", what: "import" });
-                } catch (err) { postMessage({ type: "error", error: err.message }); }
-                break;
-            }
-          };
-          GLASMENSCH_EOF
-          cat > www/app.js <<'GLASMENSCH_EOF'
-          "use strict";
-          const $ = (s) => document.querySelector(s);
-          const chat = $("#chat"), form = $("#form"), promptEl = $("#prompt"), statusEl = $("#status");
-          const fmt = (n, d = 0) => n.toLocaleString("de-DE", { minimumFractionDigits: d, maximumFractionDigits: d });
-          const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-          function toast(text) {
-            const t = document.createElement("div"); t.className = "glass toast"; t.textContent = text;
-            document.body.appendChild(t); setTimeout(() => t.remove(), 3500);
-          }
-
-          // ---------- Parameter ----------
-          const P = {};
-          ["n", "size", "format", "seed", "trunc", "rate", "auto", "smooth", "width", "batch", "lr", "saveEvery", "dlRate", "ownClass", "perf"].forEach(id => {
-            const el = $("#" + id);
-            const read = () => {
-              P[id] = el.type === "checkbox" ? el.checked : el.type === "range" ? +el.value : el.value;
-              const o = el.parentElement.querySelector("output"); if (o) o.textContent = el.value;
-              document.body.classList.toggle("px", !P.smooth);
-            };
-            el.addEventListener("input", read); el.addEventListener("change", read); read();
-          });
-          function openSheet(id) {
-            document.querySelectorAll(".sheet").forEach(s => s.classList.toggle("show", s.id === id));
-            document.body.classList.toggle("open", !!id);
-          }
-          $("#optBtn").onclick = () => openSheet("sheet");
-          $("#trainOpen").onclick = () => openSheet("trainSheet");
-          $("#sheetBg").onclick = () => openSheet(null);
-          document.querySelectorAll(".sheet .x").forEach(b => b.onclick = () => openSheet(null));
-
-          // ---------- Kategorien (feste Reihenfolge) ----------
-          const RACES = [["white", "Weiß"], ["black", "Schwarz"], ["east asian", "Ostasiatisch"], ["southeast asian", "Südostasiatisch"],
-            ["indian", "Indisch"], ["middle eastern", "Nahöstlich"], ["latino hispanic", "Lateinamerikanisch"]];
-          const CLASSES = [];
-          for (const [r, de] of RACES) for (const g of ["male", "female"])
-            CLASSES.push({ de: `${g === "male" ? "Mann" : "Frau"} · ${de}`, race: r, gender: g, kind: "face" });
-          CLASSES.push({ de: "Gesicht", kind: "face" });            // 14: allgemeine Gesichter (CelebA, eigene Porträts)
-          CLASSES.push({ de: "Ganze Person", kind: "person" });      // 15: ganze Personen mit Kleidung
-          const NC = CLASSES.length, C_FACE = 14, C_PERSON = 15;
-          const classOf = (race, gender) => CLASSES.findIndex(c => c.race === race && c.gender === gender);
-
-          // ---------- Zufall ----------
-          function rng(seed) {
-            let a = seed >>> 0;
-            return function () { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1);
-              t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
-          }
-          function truncNormal(r, n, trunc) {
-            const out = new Float32Array(n);
-            for (let i = 0; i < n; i++) { let v; do { v = Math.sqrt(-2 * Math.log(r() + 1e-12)) * Math.cos(2 * Math.PI * r()); } while (Math.abs(v) > trunc); out[i] = v; }
-            return out;
-          }
-
-          // ---------- Speicher im Handy ----------
-          const blobToB64 = (blob) => new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(",")[1]); fr.onerror = rej; fr.readAsDataURL(blob); });
-          async function saveFile(name, blob) {
-            const Cap = window.Capacitor;
-            if (Cap && Cap.isNativePlatform && Cap.isNativePlatform() && Cap.Plugins.Filesystem) {
-              const r = await Cap.Plugins.Filesystem.writeFile({ path: name, data: await blobToB64(blob), directory: "CACHE" });
-              try { await Cap.Plugins.Share.share({ title: name, files: [r.uri], dialogTitle: "Speichern oder teilen" }); } catch (e) { /* abgebrochen */ }
-            } else { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove(); }
-          }
-
-          // =====================================================================
-          //  Trainingsfotos: laufend aus frei nutzbaren Datensaetzen (Ringspeicher)
-          // =====================================================================
-          const R = 128, PIX = R * R * 3;
-          const cropCv = document.createElement("canvas"); cropCv.width = cropCv.height = R;
-          const cropCtx = cropCv.getContext("2d", { willReadFrequently: true });
-          const inCtx = $("#incoming").getContext("2d"); let inSlot = 0;
-
-          const HF = "https://datasets-server.huggingface.co";
-          const SOURCES = [
-            { id: "fairface", name: "FairFace – Gesichter, ausgewogen nach Herkunft, Geschlecht und Alter", type: "hf", dataset: "HuggingFaceM4/FairFace", pref: "0.25", kind: "fairface" },
-            { id: "celeba", name: "CelebA – rund 200.000 Gesichter", type: "hf", dataset: "nielsr/CelebA-faces", kind: "face" },
-            { id: "wiki", name: "Wikimedia Commons – Personenfotos (ganze Körper, Kleidung)", type: "wiki", kind: "person" },
-          ];
-          const QUERIES = ["full body portrait", "portrait woman standing", "portrait man standing", "person standing street", "woman dress portrait",
-            "man suit portrait", "street fashion", "people walking", "athlete portrait", "musician performing", "model fashion show", "child portrait",
-            "elderly man portrait", "elderly woman portrait", "traditional clothing portrait", "uniform portrait", "dancer", "person sitting portrait"];
-          let srcOn = {}; try { srcOn = JSON.parse(localStorage.getItem("srcOn") || "{}"); } catch (e) { }
-          function renderSources() {
-            $("#sources").innerHTML = "";
-            for (const s of SOURCES) {
-              if (srcOn[s.id] === undefined) srcOn[s.id] = true;
-              const el = document.createElement("label"); el.className = "src";
-              el.innerHTML = `<input type="checkbox" ${srcOn[s.id] ? "checked" : ""}><div>${s.name}<small id="st-${s.id}"></small></div>`;
-              el.querySelector("input").onchange = (e) => { srcOn[s.id] = e.target.checked; try { localStorage.setItem("srcOn", JSON.stringify(srcOn)); } catch (x) { } };
-              $("#sources").appendChild(el);
-            }
-            sourceStatus();
-          }
-          function sourceStatus() {
-            for (const s of SOURCES) {
-              const el = document.getElementById("st-" + s.id); if (!el) continue;
-              el.className = s.err ? "bad" : s.total ? "ok" : "";
-              el.textContent = s.err ? "✗ " + s.err : s.total ? `✓ ${s.type === "wiki" ? "Millionen" : fmt(s.total)} Fotos verfügbar · ${fmt(s.got || 0)} geladen`
-                : s.type === "wiki" ? "Millionen Fotos, freie Lizenzen" : "wird beim Start geprüft";
-            }
-          }
-          renderSources();
-
-          async function getJSON(url) {
-            const r = await fetch(url);
-            if (r.status === 429) { DL.pause = Date.now() + 30000; throw new Error("zu viele Anfragen – kurze Pause"); }
-            if (!r.ok) throw new Error("HTTP " + r.status);
-            return r.json();
-          }
-          async function initHF(s) {
-            if (s.ready) return;
-            const sp = await getJSON(`${HF}/splits?dataset=${encodeURIComponent(s.dataset)}`);
-            const all = sp.splits || []; if (!all.length) throw new Error("keine Daten gefunden");
-            const pick = all.find(x => x.config.includes(s.pref || "") && x.split === "train") || all.find(x => x.split === "train") || all[0];
-            s.config = pick.config; s.split = pick.split;
-            if (s.kind === "fairface") {
-              const info = await getJSON(`${HF}/info?dataset=${encodeURIComponent(s.dataset)}&config=${encodeURIComponent(s.config)}`);
-              const f = (info.dataset_info || {}).features || {};
-              s.names = { race: (f.race || {}).names, gender: (f.gender || {}).names };
-            }
-            const first = await getJSON(`${HF}/rows?dataset=${encodeURIComponent(s.dataset)}&config=${encodeURIComponent(s.config)}&split=${s.split}&offset=0&length=1`);
-            s.total = first.num_rows_total || 1000; s.ready = true; s.err = null;
-          }
-          function labelFor(s, row) {
-            if (s.kind === "person") return C_PERSON;
-            if (s.kind === "face") return C_FACE;
-            const nm = (v, names) => typeof v === "string" ? v : names && names[v];
-            const race = String(nm(row.race, s.names.race) || "").toLowerCase().replace(/_/g, " ").trim();
-            const g = String(nm(row.gender, s.names.gender) || "").toLowerCase().trim();
-            const k = classOf(race, g); return k >= 0 ? k : C_FACE;
-          }
-          async function listHF(s) {
-            await initHF(s);
-            const off = Math.floor(Math.random() * Math.max(1, s.total - 100));
-            const j = await getJSON(`${HF}/rows?dataset=${encodeURIComponent(s.dataset)}&config=${encodeURIComponent(s.config)}&split=${s.split}&offset=${off}&length=100`);
-            for (const { row } of j.rows || []) {
-              const img = Object.values(row).find(v => v && typeof v === "object" && v.src);
-              if (img) DL.queue.push({ url: img.src, label: labelFor(s, row), src: s, mode: "face" });
-            }
-          }
-          async function listWiki(s) {
-            const q = QUERIES[Math.floor(Math.random() * QUERIES.length)];
-            const url = "https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*&generator=search&gsrnamespace=6" +
-              `&gsrlimit=50&gsroffset=${Math.floor(Math.random() * 20) * 50}&gsrsearch=${encodeURIComponent("filetype:bitmap " + q)}` +
-              "&prop=imageinfo&iiprop=url|mime|size&iiurlwidth=250";
-            const j = await getJSON(url); s.total = s.total || 1e6; s.ready = true;
-            for (const p of Object.values((j.query && j.query.pages) || {})) {
-              const ii = p.imageinfo && p.imageinfo[0];
-              if (ii && ii.thumburl && ii.mime === "image/jpeg" && ii.width >= 200 && ii.height >= 200 && ii.height / ii.width < 2.2 && ii.width / ii.height < 1.6)
-                DL.queue.push({ url: ii.thumburl, label: C_PERSON, src: s, mode: "person" });
-            }
-          }
-
-          const DL = { on: false, queue: [], inflight: 0, listing: false, times: [], fails: 0, pause: 0 };
-          async function fetchList() {
-            DL.listing = true;
-            const active = SOURCES.filter(s => srcOn[s.id] && !(s.err && s.errAt && Date.now() - s.errAt < 120000));
-            if (!active.length) { $("#dlErr").textContent = "Keine Bildquelle aktiv oder erreichbar."; DL.listing = false; await sleep(3000); return; }
-            const s = active[Math.floor(Math.random() * active.length)];
-            try { s.type === "hf" ? await listHF(s) : await listWiki(s); s.err = null; }
-            catch (e) { s.err = e.message; s.errAt = Date.now(); }
-            DL.queue.sort(() => Math.random() - 0.5);
-            sourceStatus(); DL.listing = false;
-          }
-
-          function storeImage(bmp, label, mode) {
-            const w = bmp.width, h = bmp.height;
-            cropCtx.imageSmoothingEnabled = true; cropCtx.imageSmoothingQuality = "high";
-            if (mode === "person") {                            // ganze Person: komplett ins Quadrat einpassen
-              const s = Math.max(w, h);
-              cropCtx.fillStyle = "#808080"; cropCtx.fillRect(0, 0, R, R);
-              cropCtx.drawImage(bmp, 0, 0, w, h, (R - w / s * R) / 2, (R - h / s * R) / 2, w / s * R, h / s * R);
-            } else {                                            // Gesicht: mittiger Ausschnitt
-              const s = Math.min(w, h) * (w > 200 && Math.abs(w - h) < 10 ? 0.8 : 1);
-              cropCtx.drawImage(bmp, (w - s) / 2, (h - s) / 2, s, s, 0, 0, R, R);
-            }
-            const d = cropCtx.getImageData(0, 0, R, R).data, px = new Uint8Array(PIX);
-            for (let p = 0; p < R * R; p++) { px[p * 3] = d[p * 4]; px[p * 3 + 1] = d[p * 4 + 1]; px[p * 3 + 2] = d[p * 4 + 2]; }
-            worker.postMessage({ type: "img", px, label }, [px.buffer]);
-            inCtx.drawImage(cropCv, inSlot * R, 0, R, R); inSlot = (inSlot + 1) % 8;
-          }
-          async function loadOne(item) {
-            DL.inflight++;
-            try {
-              const r = await fetch(item.url);
-              if (r.status === 429) { DL.pause = Date.now() + 30000; throw new Error("zu viele Anfragen – kurze Pause"); }
-              if (!r.ok) throw new Error("HTTP " + r.status);
-              const bmp = await createImageBitmap(await r.blob());
-              storeImage(bmp, item.label, item.mode); bmp.close();
-              item.src.got = (item.src.got || 0) + 1; DL.times.push(performance.now()); $("#dlErr").textContent = "";
-            } catch (e) { DL.fails++; if (DL.fails % 15 === 0) $("#dlErr").textContent = "Foto-Download: " + e.message; }
-            finally { DL.inflight--; }
-          }
-          async function downloadLoop() {
-            while (DL.on) {
-              if (Date.now() < DL.pause) { await sleep(1000); continue; }
-              if (DL.queue.length < 30 && !DL.listing) fetchList();
-              if (DL.queue.length && DL.inflight < 8) loadOne(DL.queue.shift());
-              await sleep(1000 / P.dlRate);
-            }
-          }
-          // Eigene Fotos
-          $("#ownBtn").onclick = () => $("#ownFiles").click();
-          $("#ownFiles").onchange = async (e) => {
-            const files = [...e.target.files]; e.target.value = ""; let n = 0;
-            for (const f of files) {
-              try { const bmp = await createImageBitmap(f); storeImage(bmp, P.ownClass === "person" ? C_PERSON : C_FACE, P.ownClass); bmp.close(); n++; } catch (err) { }
-            }
-            toast(`${n} eigene Fotos hinzugefügt`); updateStatus();
-          };
-
-          // =====================================================================
-          //  Modell & Training (laeuft im eigenen Thread: trainer.js)
-          // =====================================================================
-          const worker = new Worker("trainer.js");
-          let M = null, training = false, wakeLock = null, ready = false, BUF_CAP = 0, genId = 1;
-          const pending = new Map(), waiters = {};
-          const PREV_Z = truncNormal(rng(42), 16 * 128, 1.5);
-          const settings = () => ({ batch: +P.batch, perf: P.perf, saveEvery: +P.saveEvery, lr: +P.lr });
-          const prevCtx = $("#preview").getContext("2d");
-          worker.onmessage = (e) => {
-            const m = e.data;
-            if (m.type === "ready") {
-              ready = true; BUF_CAP = m.bufCap;
-              $("#trainInfo").textContent = `Rechenwerk: ${m.backend === "webgl" ? m.gpu : "Prozessor (langsam)"} – Training läuft in einem eigenen Thread. ` +
-                `Die App hält die letzten ${fmt(BUF_CAP)} Fotos im Speicher und lädt laufend neue nach. Der Stand wird automatisch gespeichert. ` +
-                "Lass die App offen und das Handy am Ladekabel – im Hintergrund hält Android die App an.";
-            } else if (m.type === "stats") { M = m; updateStatus(); }
-            else if (m.type === "preview") {
-              const img = prevCtx.createImageData(8 * R, 2 * R);
-              for (let i = 0; i < 16; i++) for (let yy = 0; yy < R; yy++) {
-                const src = (i * R * R + yy * R) * 4, dst = (((i >> 3) * R + yy) * 8 * R + (i & 7) * R) * 4;
-                img.data.set(m.px.subarray(src, src + R * 4), dst);
-              }
-              prevCtx.putImageData(img, 0, 0);
-            } else if (m.type === "gen") { const cb = pending.get(m.id); pending.delete(m.id); if (cb) cb(m.px); }
-            else if (m.type === "export") saveFile(`glasmensch-${m.step}schritte.glasmensch`, new Blob([m.buf])).catch(err => toast("Export fehlgeschlagen: " + err.message));
-            else if (m.type === "error") toast("Fehler: " + m.error);
-            else if (m.type === "done") toast(m.what === "reset" ? "Neues Modell bei 0" : "Modell geladen");
-            else if (m.type === "stopped" && waiters.stop) { waiters.stop(); waiters.stop = null; }
-          };
-          worker.postMessage({ type: "init", nc: NC, width: +P.width, prevZ: PREV_Z, settings: settings() });
-          ["batch", "perf", "saveEvery", "lr"].forEach(id => $("#" + id).addEventListener("change", () => worker.postMessage({ type: "set", settings: settings() })));
-
-          function updateStatus() {
-            if (!M) return;
-            const c = M.cfg, s = c.step, now = performance.now();
-            while (DL.times.length && now - DL.times[0] > 10000) DL.times.shift();
-            statusEl.textContent = `${training ? "Lernt" : s ? "Pausiert" : "Untrainiert"} · ${fmt(c.downloaded)} Fotos · Schritt ${fmt(s)}`;
-            document.body.classList.toggle("training", training);
-            $("#sDl").textContent = fmt(c.downloaded); $("#sDlRate").textContent = DL.on ? fmt(DL.times.length / 10, 1) : "–";
-            $("#sBuf").textContent = fmt(M.bufCount); $("#sStep").textContent = fmt(s); $("#sSeen").textContent = fmt(c.seen);
-            $("#sSpeed").textContent = !training ? "–" : M.speed < 0 ? "wartet" : fmt(M.speed, 2);
-            if (M.d != null) { $("#sD").textContent = fmt(M.d, 3); $("#sG").textContent = fmt(M.g, 3); }
-            $("#sParams").textContent = fmt(M.params / 1e6, 1) + " Mio.";
-            $("#trainBtn").textContent = training ? "Stopp" : s ? "Weiter lernen" : "Start";
-            $("#width").value = String(c.width);
-            $("#modelInfo").textContent = `GlasMensch-GAN, von 0 auf deinem Handy trainiert: ${fmt(M.params)} Parameter (Generator), ` +
-              `${fmt(c.downloaded)} Fotos geladen, ${fmt(c.seen)} Bilder gelernt, ${fmt(s)} Schritte. Auflösung ${R}×${R}.`;
-          }
-          setInterval(sourceStatus, 1000);
-          document.addEventListener("visibilitychange", () => { if (document.hidden) worker.postMessage({ type: "save" }); });
-
-          async function stopAll() {
-            if (!training) return;
-            training = false; DL.on = false;
-            await new Promise(r => { waiters.stop = r; worker.postMessage({ type: "stop" }); });
-            if (wakeLock) { wakeLock.release().catch(() => { }); wakeLock = null; }
-            updateStatus();
-          }
-          $("#trainBtn").onclick = async () => {
-            if (!ready) return;
-            if (training) return stopAll();
-            training = true; DL.on = true; updateStatus();
-            try { wakeLock = await navigator.wakeLock?.request("screen"); } catch (e) { wakeLock = null; }
-            worker.postMessage({ type: "set", settings: settings() }); worker.postMessage({ type: "start" });
-            downloadLoop();
-          };
-          $("#resetBtn").onclick = async () => {
-            if (!confirm("Modell komplett löschen und mit zufälligen Gewichten bei 0 anfangen?")) return;
-            await stopAll(); worker.postMessage({ type: "reset", width: +P.width });
-          };
-          $("#exportBtn").onclick = () => worker.postMessage({ type: "export" });
-          $("#importBtn").onclick = () => $("#importFile").click();
-          $("#importFile").onchange = async (e) => {
-            const f = e.target.files[0]; e.target.value = ""; if (!f) return;
-            await stopAll(); const buf = await f.arrayBuffer(); worker.postMessage({ type: "import", buf }, [buf]);
-          };
-
-          // =====================================================================
-          //  Chat: Menschen erzeugen
-          // =====================================================================
-          const RACE_STEMS = {
-            "black": ["schwarz", "afrikan", "afroamerik", "dunkelhäut", "black"], "white": ["weiß", "weiss", "europä", "hellhäut", "kaukas", "white"],
-            "east asian": ["chines", "japan", "korean", "ostasiat", "asiat", "china"], "southeast asian": ["südostasiat", "vietnam", "thailänd", "thai", "philippin", "indonesi"],
-            "indian": ["indisch", "inder", "südasiat", "pakistan"], "middle eastern": ["arab", "türk", "persisch", "iran", "nahöstl", "syrisch", "ägypt"],
-            "latino hispanic": ["latin", "mexik", "brasilian", "hispan", "lateinamerik", "kolumbian"],
-          };
-          const MALE = ["mann", "männer", "männlich", "herr", "kerl", "junge", "opa", "vater"], FEMALE = ["frau", "frauen", "weiblich", "dame", "mädchen", "oma", "mutter"];
-          const BODY = ["ganz", "körper", "stehend", "steht", "kleid", "kleidung", "outfit", "anzug", "mode", "hose", "jacke", "uniform", "läuft", "tanz", "sport", "figur"];
-          const hit = (w, s, tol = 2) => w === s || (w.startsWith(s) && w.length <= s.length + tol);
-          function parsePrompt(text) {
-            const words = text.toLowerCase().split(/[^a-zäöüß0-9]+/).filter(Boolean);
-            if (words.some(w => BODY.some(s => w.startsWith(s)))) return [C_PERSON];
-            const races = Object.keys(RACE_STEMS).filter(r => words.some(w => RACE_STEMS[r].some(s => w.startsWith(s))));
-            const male = words.some(w => MALE.some(s => hit(w, s))), female = words.some(w => FEMALE.some(s => hit(w, s)));
-            if (!races.length && !male && !female) return [C_FACE, ...CLASSES.map((c, k) => k).filter(k => k < 14), C_PERSON];
-            return CLASSES.map((c, k) => k).filter(k => k < 14 && (!races.length || races.includes(CLASSES[k].race)) &&
-              (male === female || CLASSES[k].gender === (male ? "male" : "female")));
-          }
-          ["ein schwarzer Mann", "eine asiatische Frau", "ein weißer Mann", "eine indische Frau", "eine Person im Anzug", "Menschen"].forEach(t => {
-            const b = document.createElement("button"); b.className = "chip"; b.type = "button"; b.textContent = t;
-            b.onclick = () => { promptEl.value = t; form.requestSubmit(); };
-            $("#chips").appendChild(b);
-          });
-
-          const small = document.createElement("canvas"); small.width = small.height = R;
-          const sctx = small.getContext("2d");
-          function render(px) {
-            sctx.putImageData(new ImageData(px, R, R), 0, 0);
-            const [W, H] = P.size.split("x").map(Number), out = document.createElement("canvas"); out.width = W; out.height = H;
-            const ctx = out.getContext("2d");
-            ctx.imageSmoothingEnabled = P.smooth; if (P.smooth) ctx.imageSmoothingQuality = "high";
-            ctx.drawImage(small, 0, 0, W, H);                      // ohne Weichzeichnen: jedes Pixel wird zu einem scharfen Block
-            return new Promise(res => out.toBlob(b => res(b), "image/" + P.format, 0.95));
-          }
-          function gen(label, seed) {
-            return new Promise(res => {
-              const id = genId++; pending.set(id, px => res({ px, label, seed }));
-              worker.postMessage({ type: "gen", id, label, z: truncNormal(rng(seed), 128, P.trunc) });
-            });
-          }
-          function addMsg(cls, html) {
-            const m = document.createElement("div"); m.className = "msg " + cls;
-            m.innerHTML = `<div class="glass bubble">${html}</div>`; chat.appendChild(m); chat.scrollTop = chat.scrollHeight; return m;
-          }
-          const esc = (s) => s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-
-          let job = null;
-          async function start(text) {
-            if (!ready || !M) { addMsg("ai", "Das Modell lädt noch – einen Moment."); return; }
-            addMsg("user", esc(text));
-            const labels = parsePrompt(text), total = P.auto ? Infinity : P.n;
-            const names = [...new Set(labels.map(k => CLASSES[k].de))].slice(0, 4).join(", ") + (labels.length > 4 ? " …" : "");
-            const untrained = labels.filter(k => !(M.cfg.classCount[k] > 0));
-            const hint = M.cfg.step < 5000 ? `<div class="meta">Ich bin erst ${fmt(M.cfg.step)} Schritte trainiert – je länger du mich lernen lässt, desto klarer werden die Menschen.</div>` : "";
-            const warn = untrained.length === labels.length ? `<div class="meta">Zu dieser Kategorie habe ich noch keine Fotos gesehen.</div>` : "";
-            const m = addMsg("ai", `<div class="meta"><span class="live">${esc(names)}</span><span class="cnt">0 Bilder</span></div>${hint}${warn}<div class="imgs"></div>`);
-            const grid = m.querySelector(".imgs"), cnt = m.querySelector(".cnt"), bubble = m.querySelector(".bubble");
-            const baseSeed = P.seed !== "" ? (+P.seed >>> 0) : (Math.random() * 2 ** 32) >>> 0;
-            const my = job = { stop: false }; document.body.classList.add("running");
-            let made = 0, inflight = 0; const t0 = performance.now(), times = [];
-            await new Promise(done => {
-              const tick = () => {
-                if (my.stop || made + inflight >= total) { if (inflight === 0) return done(); return setTimeout(tick, 30); }
-                if (inflight < 2) {
-                  const i = made + inflight; inflight++;
-                  gen(labels[i % labels.length], (baseSeed + i * 7919) >>> 0).then(r => render(r.px).then(blob => {
-                    inflight--; made++;
-                    const im = new Image(); im.src = URL.createObjectURL(blob); im.alt = CLASSES[r.label].de;
-                    im.dataset.info = `${CLASSES[r.label].de} · Seed ${r.seed} · ${P.size}`; im.dataset.ext = blob.type.split("/")[1];
-                    grid.prepend(im);
-                    while (grid.children.length > 120) { const old = grid.lastElementChild; URL.revokeObjectURL(old.src); old.remove(); }
-                    const now = performance.now(); times.push(now); while (times.length && now - times[0] > 1000) times.shift();
-                    cnt.textContent = `${made} Bilder · ${times.length}/s`;
-                    if (made <= 12) chat.scrollTop = chat.scrollHeight;
-                  })).catch(() => { inflight--; my.stop = true; });
-                }
-                setTimeout(tick, 1000 / P.rate);
-              };
-              tick();
-            });
-            bubble.classList.add("done");
-            cnt.textContent = `${made} Bilder in ${fmt((performance.now() - t0) / 1000, 1)} s`;
-            if (job === my) { job = null; document.body.classList.remove("running"); }
-          }
-          form.addEventListener("submit", (e) => {
-            e.preventDefault();
-            if (job) { job.stop = true; return; }
-            const t = promptEl.value.trim(); if (!t) return;
-            promptEl.value = ""; promptEl.style.height = ""; start(t);
-          });
-          promptEl.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); } });
-          promptEl.addEventListener("input", () => { promptEl.style.height = "auto"; promptEl.style.height = Math.min(promptEl.scrollHeight, 140) + "px"; });
-
-          let lbImg = null;
-          chat.addEventListener("click", (e) => {
-            if (e.target.tagName !== "IMG") return;
-            lbImg = e.target; $("#lbImg").src = e.target.src; $("#lbInfo").textContent = e.target.dataset.info; $("#lightbox").classList.add("show");
-          });
-          $("#lbDl").onclick = async (e) => {
-            e.stopPropagation();
-            const blob = await (await fetch(lbImg.src)).blob();
-            saveFile(`glasmensch-${Date.now()}.${lbImg.dataset.ext}`, blob).catch(() => { });
-          };
-          $("#lightbox").addEventListener("click", (e) => { if (e.target.id !== "lbDl") $("#lightbox").classList.remove("show"); });
-          GLASMENSCH_EOF
-
-      - name: TensorFlow.js + Capacitor installieren
-        run: |
-          cat > package.json <<'GLASMENSCH_EOF'
-          { "name": "glasmensch", "version": "1.0.0", "private": true }
-          GLASMENSCH_EOF
-          npm install @tensorflow/tfjs@4.22.0 @capacitor/core@6.2.0 @capacitor/cli@6.2.0 @capacitor/android@6.2.0 @capacitor/filesystem@6 @capacitor/share@6
-          cp node_modules/@tensorflow/tfjs/dist/tf.min.js www/tf.min.js
-
-      - name: Trainingscode testen (Training, Export, Import)
-        run: |
-          cat > test.js <<'GLASMENSCH_EOF'
-          globalThis.tf = require("@tensorflow/tfjs"); const M = require("./www/model.js");
-          (async () => {
-            const m = new M(8, 32, 16);
-            for (let i = 0; i < 2; i++) {
-              const x = tf.randomUniform([4, 32, 32, 3], -1, 1), y = tf.tensor1d([0, 5, 14, 15], "int32");
-              const [d, g] = m.trainStep(x, y); console.log("Schritt", i, "D", d.dataSync()[0], "G", g.dataSync()[0]);
-              [x, y, d, g].forEach(t => t.dispose());
-            }
-            const m2 = M.load(M.fromFile(M.toFile(await m.serialize())));
-            const z = new Float32Array(128).fill(0.5), l = Int32Array.from([3]);
-            const diff = tf.max(tf.abs(tf.sub(m.generate(z, l), m2.generate(z, l)))).dataSync()[0];
-            console.log("Abweichung nach Export/Import:", diff); if (diff > 1e-6 || m2.cfg.step !== 2) process.exit(1);
-            const big = new M(32, 128, 16); console.log("128px-Modell:", big.params(), "Parameter (Generator)");
-          })();
-          GLASMENSCH_EOF
-          node test.js
-
-      - name: Android-Projekt erzeugen (Capacitor)
-        run: |
-          cat > capacitor.config.json <<'GLASMENSCH_EOF'
-          { "appId": "de.glasmensch.app", "appName": "GlasMensch", "webDir": "www",
-            "android": { "backgroundColor": "#0b0f1e" } }
-          GLASMENSCH_EOF
-          npx cap add android
-          # Bildschirm bleibt an, solange die App offen ist (sonst haelt Android das Training an)
-          cat > android/app/src/main/java/de/glasmensch/app/MainActivity.java <<'GLASMENSCH_EOF'
-          package de.glasmensch.app;
-
-          import android.os.Bundle;
-          import android.view.WindowManager;
-          import com.getcapacitor.BridgeActivity;
-
-          public class MainActivity extends BridgeActivity {
-              @Override
-              public void onCreate(Bundle savedInstanceState) {
-                  super.onCreate(savedInstanceState);
-                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-              }
-          }
-          GLASMENSCH_EOF
-          # Mehr Arbeitsspeicher fuer die App (Fotospeicher + Modell)
-          sed -i 's/<application/<application android:largeHeap="true" android:hardwareAccelerated="true"/' android/app/src/main/AndroidManifest.xml
-          npx cap sync android
+      - name: Gradle einrichten
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
 
       - name: APK bauen
-        run: |
-          cd android
-          chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
-          cp app/build/outputs/apk/debug/app-debug.apk ../GlasMensch.apk
+        run: gradle assembleDebug --no-daemon
 
-      - uses: actions/upload-artifact@v4
+      - name: APK hochladen
+        uses: actions/upload-artifact@v4
         with:
-          name: GlasMensch-APK
-          path: GlasMensch.apk
+          name: app-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk

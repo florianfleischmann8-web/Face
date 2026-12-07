@@ -1,4 +1,4 @@
-name: Build APK
+name: Pirate Token APK bauen
 
 on:
   push:
@@ -8,43 +8,73 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Projektdateien erzeugen
-        run: |
-          mkdir -p app/src/main/java/com/example/wifishare
+      - name: Java 17 einrichten
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
 
-          cat > settings.gradle <<'EOF'
+      - name: Gradle einrichten
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Android-Projekt erzeugen
+        run: |
+          mkdir -p app/src/main/java/de/pirate/tokencounter
+          mkdir -p app/src/main/assets
+          mkdir -p app/src/main/res/drawable
+          mkdir -p app/src/main/res/mipmap-anydpi-v26
+          mkdir -p app/src/main/res/values
+
+          # ---------------- Gradle ----------------
+          cat > settings.gradle << 'EOF'
           pluginManagement {
-              repositories { google(); mavenCentral(); gradlePluginPortal() }
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
           }
           dependencyResolutionManagement {
-              repositories { google(); mavenCentral() }
+              repositories {
+                  google()
+                  mavenCentral()
+              }
           }
-          rootProject.name = "WifiShare"
+          rootProject.name = "PirateTokenCounter"
           include ':app'
           EOF
 
-          cat > build.gradle <<'EOF'
+          cat > build.gradle << 'EOF'
           plugins {
               id 'com.android.application' version '8.5.2' apply false
           }
           EOF
 
-          cat > gradle.properties <<'EOF'
-          android.useAndroidX=true
-          org.gradle.jvmargs=-Xmx2048m
+          cat > gradle.properties << 'EOF'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.nonTransitiveRClass=true
           EOF
 
-          cat > app/build.gradle <<'EOF'
-          plugins { id 'com.android.application' }
+          cat > app/build.gradle << 'EOF'
+          plugins {
+              id 'com.android.application'
+          }
           android {
-              namespace 'com.example.wifishare'
+              namespace 'de.pirate.tokencounter'
               compileSdk 34
               defaultConfig {
-                  applicationId "com.example.wifishare"
-                  minSdk 23
+                  applicationId "de.pirate.tokencounter"
+                  minSdk 26
                   targetSdk 34
                   versionCode 1
                   versionName "1.0"
+              }
+              buildTypes {
+                  release {
+                      minifyEnabled false
+                  }
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -53,156 +83,520 @@ jobs:
           }
           EOF
 
-          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          # ---------------- Manifest ----------------
+          cat > app/src/main/AndroidManifest.xml << 'EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-              <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
-              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
-              <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
-              <application android:label="WLAN weitergeben" android:allowBackup="true">
-                  <activity android:name=".MainActivity" android:exported="true">
+              <application
+                  android:allowBackup="true"
+                  android:icon="@mipmap/ic_launcher"
+                  android:roundIcon="@mipmap/ic_launcher"
+                  android:label="Pirate Token"
+                  android:theme="@style/AppTheme">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:screenOrientation="portrait"
+                      android:windowSoftInputMode="adjustResize"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
                       <intent-filter>
-                          <action android:name="android.intent.action.MAIN"/>
-                          <category android:name="android.intent.category.LAUNCHER"/>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
                       </intent-filter>
                   </activity>
               </application>
           </manifest>
           EOF
 
-          cat > app/src/main/java/com/example/wifishare/MainActivity.java <<'EOF'
-          package com.example.wifishare;
+          # ---------------- Ressourcen ----------------
+          cat > app/src/main/res/values/styles.xml << 'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="AppTheme" parent="android:Theme.Material.NoActionBar">
+                  <item name="android:windowBackground">@color/bg</item>
+                  <item name="android:statusBarColor">@color/bg</item>
+                  <item name="android:navigationBarColor">@color/bg</item>
+              </style>
+              <color name="bg">#FF0A0E1C</color>
+              <color name="icon_bg">#FF12162B</color>
+          </resources>
+          EOF
+
+          cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml << 'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/icon_bg" />
+              <foreground android:drawable="@drawable/ic_coin" />
+          </adaptive-icon>
+          EOF
+
+          cat > app/src/main/res/drawable/ic_coin.xml << 'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#FFB8860B"
+                  android:pathData="M54,22a32,32 0,1 1,0 64a32,32 0,1 1,0 -64z" />
+              <path android:fillColor="#FFFFD34D"
+                  android:pathData="M54,26a28,28 0,1 1,0 56a28,28 0,1 1,0 -56z" />
+              <path android:fillColor="#FFF0B429"
+                  android:pathData="M54,32a22,22 0,1 1,0 44a22,22 0,1 1,0 -44z" />
+              <path android:fillColor="#FF5A3A00"
+                  android:pathData="M41,40 L48,40 L54,60 L60,40 L67,40 L57,69 L51,69 Z" />
+          </vector>
+          EOF
+
+          # ---------------- Java ----------------
+          cat > app/src/main/java/de/pirate/tokencounter/MainActivity.java << 'EOF'
+          package de.pirate.tokencounter;
 
           import android.app.Activity;
           import android.content.Context;
-          import android.content.Intent;
-          import android.net.wifi.WifiInfo;
-          import android.net.wifi.WifiManager;
-          import android.os.Build;
+          import android.content.SharedPreferences;
           import android.os.Bundle;
-          import android.widget.Button;
-          import android.widget.LinearLayout;
-          import android.widget.ScrollView;
-          import android.widget.TextView;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
 
           public class MainActivity extends Activity {
-
-              private TextView status;
+              private WebView web;
 
               @Override
-              protected void onCreate(Bundle b) {
-                  super.onCreate(b);
-
-                  float d = getResources().getDisplayMetrics().density;
-                  int pad = (int) (16 * d);
-
-                  ScrollView scroll = new ScrollView(this);
-                  LinearLayout root = new LinearLayout(this);
-                  root.setOrientation(LinearLayout.VERTICAL);
-                  root.setPadding(pad, pad, pad, pad);
-                  scroll.addView(root);
-
-                  TextView title = new TextView(this);
-                  title.setText("WLAN weitergeben");
-                  title.setTextSize(24);
-                  root.addView(title);
-
-                  status = new TextView(this);
-                  status.setTextSize(15);
-                  status.setPadding(0, pad, 0, pad);
-                  root.addView(status);
-
-                  Button refresh = new Button(this);
-                  refresh.setText("Status aktualisieren");
-                  refresh.setOnClickListener(v -> updateStatus());
-                  root.addView(refresh);
-
-                  Button hotspot = new Button(this);
-                  hotspot.setText("Hotspot-Einstellungen oeffnen");
-                  hotspot.setOnClickListener(v -> openTetherSettings());
-                  root.addView(hotspot);
-
-                  setContentView(scroll);
-                  updateStatus();
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  web = new WebView(this);
+                  web.setBackgroundColor(0xFF0A0E1C);
+                  WebSettings s = web.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  s.setAllowFileAccess(true);
+                  web.addJavascriptInterface(new Store(this), "AndroidStore");
+                  web.setWebViewClient(new WebViewClient());
+                  setContentView(web);
+                  web.loadUrl("file:///android_asset/index.html");
               }
 
-              private void updateStatus() {
-                  StringBuilder sb = new StringBuilder();
-                  WifiManager wm = (WifiManager) getApplicationContext()
-                          .getSystemService(Context.WIFI_SERVICE);
-
-                  if (wm != null && wm.isWifiEnabled()) {
-                      WifiInfo info = wm.getConnectionInfo();
-                      String ssid = info != null ? info.getSSID() : null;
-                      if (ssid != null && !ssid.equals("<unknown ssid>")) {
-                          sb.append("Verbunden mit: ").append(ssid).append("\n\n");
-                      } else {
-                          sb.append("WLAN an (SSID verborgen ohne Standort-Freigabe).\n\n");
+              @Override
+              public void onBackPressed() {
+                  web.evaluateJavascript("window.onAndroidBack ? window.onAndroidBack() : false", value -> {
+                      if (!"true".equals(value)) {
+                          finish();
                       }
-                  } else {
-                      sb.append("WLAN ist ausgeschaltet.\n\n");
-                  }
-
-                  if (Build.VERSION.SDK_INT >= 30 && wm != null) {
-                      if (wm.isStaApConcurrencySupported()) {
-                          sb.append("OK: Dieses Geraet kann gleichzeitig mit WLAN ");
-                          sb.append("verbunden sein UND einen Hotspot senden. ");
-                          sb.append("Der Hotspot leitet dein WLAN weiter - ohne mobile Daten.\n\n");
-                      } else {
-                          sb.append("ACHTUNG: Dieses Geraet kann NICHT gleichzeitig WLAN ");
-                          sb.append("und Hotspot. Beim Einschalten des Hotspots wird das WLAN ");
-                          sb.append("getrennt und mobile Daten werden genutzt.\n\n");
-                      }
-                  } else {
-                      sb.append("Android-Version zu alt zum sicheren Pruefen.\n\n");
-                  }
-
-                  sb.append("Oeffne die Hotspot-Einstellungen und schalte den Hotspot ein.");
-                  status.setText(sb.toString());
+                  });
               }
 
-              private void openTetherSettings() {
-                  try {
-                      Intent i = new Intent();
-                      i.setClassName("com.android.settings",
-                              "com.android.settings.TetherSettings");
-                      i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                      startActivity(i);
-                  } catch (Exception e) {
-                      try {
-                          startActivity(new Intent(
-                              android.provider.Settings.ACTION_WIRELESS_SETTINGS));
-                      } catch (Exception e2) {
-                          status.setText("Bitte manuell oeffnen: Einstellungen -> Hotspot.");
-                      }
+              /** Speichert alles in SharedPreferences (kein SQL). */
+              public static class Store {
+                  private final SharedPreferences prefs;
+
+                  Store(Context ctx) {
+                      prefs = ctx.getSharedPreferences("pirate_token", Context.MODE_PRIVATE);
+                  }
+
+                  @JavascriptInterface
+                  public String load() {
+                      return prefs.getString("data", "");
+                  }
+
+                  @JavascriptInterface
+                  public void save(String data) {
+                      prefs.edit().putString("data", data).commit();
                   }
               }
           }
           EOF
 
-      - name: JDK 17 einrichten
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
+          # ---------------- App-Oberflaeche (HTML/CSS/JS) ----------------
+          cat > app/src/main/assets/index.html << 'EOF'
+          <!DOCTYPE html>
+          <html lang="de">
+          <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+          <title>Pirate Token</title>
+          <style>
+            :root{
+              --gold:#ffd34d; --gold2:#f0a020; --txt:#f4f1ff; --muted:rgba(244,241,255,.62);
+              --glass:rgba(255,255,255,.075); --glass2:rgba(255,255,255,.13); --line:rgba(255,255,255,.18);
+            }
+            *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+            html,body{margin:0;min-height:100%;background:#0a0e1c;color:var(--txt);
+              font-family:-apple-system,"Segoe UI",Roboto,system-ui,sans-serif;overflow-x:hidden}
+            body{padding:18px 16px 40px}
+            .bg{position:fixed;inset:0;z-index:-1;overflow:hidden;background:radial-gradient(120% 80% at 50% 0%,#1b1640 0%,#0a0e1c 60%)}
+            .blob{position:absolute;border-radius:50%;filter:blur(60px);opacity:.55;animation:float 18s ease-in-out infinite}
+            .b1{width:340px;height:340px;background:#f0a020;top:-90px;left:-110px}
+            .b2{width:300px;height:300px;background:#7b3cff;top:35%;right:-130px;animation-delay:-6s}
+            .b3{width:280px;height:280px;background:#00c2b8;bottom:-90px;left:-60px;animation-delay:-12s;opacity:.4}
+            @keyframes float{0%,100%{transform:translate(0,0) scale(1)}33%{transform:translate(40px,30px) scale(1.12)}66%{transform:translate(-30px,50px) scale(.92)}}
+            .glass{background:linear-gradient(135deg,var(--glass2),var(--glass));border:1px solid var(--line);
+              border-radius:26px;backdrop-filter:blur(22px) saturate(170%);-webkit-backdrop-filter:blur(22px) saturate(170%);
+              box-shadow:0 10px 40px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.25)}
+            header{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}
+            .brand{display:flex;align-items:center;gap:10px;font-weight:800;letter-spacing:2px;font-size:15px}
+            .brand .flag{font-size:26px}
+            .iconbtn{width:42px;height:42px;border-radius:14px;display:grid;place-items:center;font-size:18px;color:var(--txt);cursor:pointer}
+            .hero{padding:24px 22px;position:relative;overflow:hidden;text-align:center}
+            .hero:before{content:"";position:absolute;inset:-40%;background:conic-gradient(from 0deg,transparent,rgba(255,211,77,.18),transparent 30%);animation:spin 9s linear infinite}
+            @keyframes spin{to{transform:rotate(360deg)}}
+            .hero>*{position:relative}
+            .label{font-size:12px;letter-spacing:2.5px;text-transform:uppercase;color:var(--muted)}
+            .total{font-size:56px;font-weight:900;line-height:1.05;margin:8px 0 2px;
+              background:linear-gradient(180deg,#fff7d6,var(--gold) 45%,var(--gold2));-webkit-background-clip:text;background-clip:text;color:transparent;
+              text-shadow:0 0 40px rgba(255,200,60,.25)}
+            .vb{font-size:16px;font-weight:700;color:var(--gold);letter-spacing:1px}
+            .status{margin-top:14px;display:inline-block;padding:8px 14px;border-radius:999px;font-size:13px;font-weight:600;
+              background:rgba(255,255,255,.1);border:1px solid var(--line)}
+            .bar{height:10px;border-radius:99px;background:rgba(255,255,255,.1);margin-top:16px;overflow:hidden;border:1px solid rgba(255,255,255,.12)}
+            .bar i{display:block;height:100%;width:0;border-radius:99px;background:linear-gradient(90deg,var(--gold2),var(--gold));
+              box-shadow:0 0 16px rgba(255,200,60,.7);transition:width .8s cubic-bezier(.2,.9,.2,1)}
+            .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:14px 0 22px}
+            .stat{padding:14px 10px;text-align:center;border-radius:20px}
+            .stat b{display:block;font-size:19px;font-weight:800}
+            .stat span{font-size:11px;color:var(--muted);letter-spacing:.5px}
+            h2{font-size:13px;letter-spacing:2.5px;text-transform:uppercase;color:var(--muted);margin:0 4px 12px;font-weight:700}
+            .days{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+            .day{padding:15px 14px;border-radius:22px;cursor:pointer;position:relative;transition:transform .15s}
+            .day:active{transform:scale(.96)}
+            .day .num{font-size:11px;color:var(--muted);letter-spacing:1.5px;text-transform:uppercase;font-weight:700}
+            .day .date{font-size:15px;font-weight:700;margin:3px 0 10px}
+            .day .sum{font-size:22px;font-weight:900;color:var(--gold)}
+            .day .sum small{font-size:11px;color:var(--muted);font-weight:600}
+            .day .cnt{font-size:11px;color:var(--muted);margin-top:2px}
+            .day.today{border:1.5px solid rgba(255,211,77,.85);box-shadow:0 0 0 4px rgba(255,211,77,.12),0 10px 40px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.25)}
+            .day.today:after{content:"HEUTE";position:absolute;top:12px;right:12px;font-size:9px;font-weight:900;letter-spacing:1.5px;
+              padding:4px 7px;border-radius:8px;background:var(--gold);color:#3a2600}
+            .day.future{opacity:.55}
+            .day.done .num:after{content:" ✓";color:#5df2c2}
+            .final{margin-top:22px;padding:22px;text-align:center}
+            .final .big{font-size:40px;font-weight:900;color:var(--gold);margin:6px 0}
+            .final p{margin:6px 0 0;color:var(--muted);font-size:13px;line-height:1.5}
+            .final.ended{border:1.5px solid rgba(255,211,77,.8)}
+            /* Sheet */
+            .overlay{position:fixed;inset:0;background:rgba(4,6,14,.55);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);
+              opacity:0;pointer-events:none;transition:opacity .25s;z-index:10}
+            .overlay.show{opacity:1;pointer-events:auto}
+            .sheet{position:fixed;left:0;right:0;bottom:0;z-index:11;max-height:88vh;overflow:auto;padding:20px 18px 28px;
+              border-radius:30px 30px 0 0;transform:translateY(105%);transition:transform .35s cubic-bezier(.2,.9,.2,1);
+              background:linear-gradient(160deg,rgba(40,36,80,.82),rgba(14,18,36,.9));visibility:hidden}
+            .sheet.show{transform:translateY(0);visibility:visible}
+            .grab{width:44px;height:5px;border-radius:9px;background:rgba(255,255,255,.3);margin:0 auto 14px}
+            .sheet h3{margin:0;font-size:22px}
+            .sheet .sub{color:var(--muted);font-size:13px;margin-top:3px}
+            .sheet .daysum{font-size:30px;font-weight:900;color:var(--gold);margin:12px 0 14px}
+            .items{display:flex;flex-direction:column;gap:8px;margin-bottom:16px}
+            .item{display:flex;align-items:center;gap:10px;padding:12px 12px 12px 14px;border-radius:16px;
+              background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.12);animation:pop .3s ease}
+            @keyframes pop{from{transform:scale(.9);opacity:0}to{transform:scale(1);opacity:1}}
+            .item .n{flex:1;font-weight:600;font-size:15px;word-break:break-word}
+            .item .v{font-weight:800;color:var(--gold);white-space:nowrap}
+            .del{width:34px;height:34px;border-radius:11px;border:1px solid rgba(255,90,110,.35);background:rgba(255,90,110,.14);
+              color:#ff8a9a;font-size:16px;cursor:pointer}
+            .empty{color:var(--muted);font-size:14px;text-align:center;padding:14px;border:1px dashed rgba(255,255,255,.2);border-radius:16px}
+            .form{display:flex;flex-direction:column;gap:10px}
+            input{width:100%;padding:15px 16px;border-radius:16px;border:1px solid var(--line);background:rgba(255,255,255,.08);
+              color:var(--txt);font-size:16px;outline:none;font-family:inherit}
+            input:focus{border-color:rgba(255,211,77,.8);box-shadow:0 0 0 4px rgba(255,211,77,.14)}
+            input::placeholder{color:rgba(244,241,255,.4)}
+            .chips{display:flex;flex-wrap:wrap;gap:8px}
+            .chip{padding:8px 12px;border-radius:12px;background:rgba(255,211,77,.12);border:1px solid rgba(255,211,77,.35);
+              color:var(--gold);font-weight:700;font-size:13px;cursor:pointer}
+            .btn{padding:16px;border-radius:18px;border:0;font-size:16px;font-weight:800;cursor:pointer;font-family:inherit;
+              background:linear-gradient(135deg,#ffe07a,#f0a020);color:#3a2600;box-shadow:0 8px 26px rgba(240,160,32,.4)}
+            .btn:active{transform:scale(.98)}
+            .btn.ghost{background:rgba(255,255,255,.08);color:var(--txt);border:1px solid var(--line);box-shadow:none;font-weight:700}
+            .btn.danger{background:rgba(255,90,110,.16);color:#ff8a9a;border:1px solid rgba(255,90,110,.4);box-shadow:none}
+            .row{display:flex;gap:10px}.row>*{flex:1}
+            .toast{position:fixed;left:50%;top:22px;transform:translate(-50%,-140%);z-index:30;padding:12px 18px;border-radius:16px;
+              font-weight:700;font-size:14px;transition:transform .35s cubic-bezier(.2,.9,.2,1),opacity .35s;white-space:nowrap;opacity:0;visibility:hidden}
+            .toast.show{transform:translate(-50%,0);opacity:1;visibility:visible}
+            .coin{position:fixed;z-index:40;font-size:26px;pointer-events:none;animation:coin 1s ease-out forwards}
+            @keyframes coin{0%{transform:translate(0,0) scale(.6);opacity:1}100%{transform:translate(var(--x),var(--y)) scale(1.2) rotate(360deg);opacity:0}}
+            .foot{text-align:center;color:rgba(244,241,255,.35);font-size:11px;margin-top:24px}
+          </style>
+          </head>
+          <body>
+          <div class="bg"><div class="blob b1"></div><div class="blob b2"></div><div class="blob b3"></div></div>
 
-      - name: Android SDK vorbereiten
-        run: |
-          echo "sdk.dir=$ANDROID_SDK_ROOT" > local.properties
-          SDKM="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SDKM" --licenses > /dev/null 2>&1 || true
-          "$SDKM" "platforms;android-34" "build-tools;34.0.0" "platform-tools" > /dev/null || true
+          <header>
+            <div class="brand"><span class="flag">🏴‍☠️</span><span>PIRATE TOKEN</span></div>
+            <div class="iconbtn glass" id="settingsBtn">⚙️</div>
+          </header>
 
-      - name: Gradle einrichten
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
+          <section class="hero glass">
+            <div class="label">Gespart insgesamt</div>
+            <div class="total" id="total">0</div>
+            <div class="vb">V-BUCKS 🪙</div>
+            <div class="status" id="status">–</div>
+            <div class="bar"><i id="bar"></i></div>
+          </section>
+
+          <div class="stats">
+            <div class="stat glass"><b id="sItems">0</b><span>Items</span></div>
+            <div class="stat glass"><b id="sAvg">0</b><span>Ø pro Tag</span></div>
+            <div class="stat glass"><b id="sBest">0</b><span>Bester Tag</span></div>
+          </div>
+
+          <h2>Deine 14 Tage</h2>
+          <div class="days" id="days"></div>
+
+          <section class="final glass" id="final"></section>
+          <div class="foot">Alles wird automatisch auf deinem Handy gespeichert ⚓</div>
+
+          <div class="overlay" id="overlay"></div>
+
+          <div class="sheet glass" id="daySheet">
+            <div class="grab"></div>
+            <h3 id="dsTitle">Tag</h3>
+            <div class="sub" id="dsSub"></div>
+            <div class="daysum" id="dsSum">0 V-Bucks</div>
+            <div class="items" id="dsItems"></div>
+            <div class="form">
+              <input id="inName" type="text" placeholder="Item (z. B. Skin, Emote, Pickaxe …)" maxlength="60">
+              <input id="inVb" type="number" inputmode="numeric" placeholder="V-Bucks" min="0">
+              <div class="chips" id="chips"></div>
+              <button class="btn" id="addBtn">+ Item hinzufügen</button>
+            </div>
+          </div>
+
+          <div class="sheet glass" id="setSheet">
+            <div class="grab"></div>
+            <h3>Einstellungen</h3>
+            <div class="sub">Startdatum des Pirate Tokens (läuft 14 Tage)</div>
+            <div class="form" style="margin-top:14px">
+              <input id="inStart" type="date">
+              <button class="btn" id="saveStart">Startdatum speichern</button>
+              <button class="btn danger" id="resetBtn">Alle Daten löschen</button>
+              <button class="btn ghost" id="closeSet">Schließen</button>
+            </div>
+          </div>
+
+          <div class="toast glass" id="toast"></div>
+
+          <script>
+          (function(){
+            var KEY = "pirateTokenData_v1";
+            var DAYS = 14;
+            var DEFAULT_START = "2026-12-11";
+            var openDay = -1;
+
+            function load(){
+              var raw = "";
+              try { if (window.AndroidStore) raw = window.AndroidStore.load(); } catch(e){}
+              if (!raw) { try { raw = localStorage.getItem(KEY) || ""; } catch(e){} }
+              try {
+                var d = JSON.parse(raw);
+                if (d && d.days) { if (!d.start) d.start = DEFAULT_START; return d; }
+              } catch(e){}
+              return { start: DEFAULT_START, days: {} };
+            }
+            function save(){
+              var s = JSON.stringify(state);
+              try { if (window.AndroidStore) window.AndroidStore.save(s); } catch(e){}
+              try { localStorage.setItem(KEY, s); } catch(e){}
+            }
+            var state = load();
+
+            var $ = function(id){ return document.getElementById(id); };
+            function fmt(n){ return Math.round(n).toLocaleString("de-DE"); }
+            function esc(s){ return String(s).replace(/[&<>"']/g, function(c){
+              return {"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]; }); }
+            function dayDate(i){
+              var p = state.start.split("-").map(Number);
+              return new Date(p[0], p[1]-1, p[2]+i);
+            }
+            function todayIndex(){
+              var t = new Date(); t.setHours(0,0,0,0);
+              return Math.round((t - dayDate(0)) / 86400000);
+            }
+            function dateStr(d, long){
+              return d.toLocaleDateString("de-DE", long
+                ? { weekday:"long", day:"2-digit", month:"2-digit", year:"numeric" }
+                : { weekday:"short", day:"2-digit", month:"2-digit" });
+            }
+            function items(i){ return state.days[i] || []; }
+            function daySum(i){ return items(i).reduce(function(a,b){ return a + (Number(b.vb)||0); }, 0); }
+
+            var shownTotal = 0;
+            function animateTotal(to){
+              var from = shownTotal, start = performance.now(), dur = 700;
+              function step(t){
+                var k = Math.min(1, (t - start) / dur), e = 1 - Math.pow(1 - k, 3);
+                $("total").textContent = fmt(from + (to - from) * e);
+                if (k < 1) requestAnimationFrame(step); else shownTotal = to;
+              }
+              requestAnimationFrame(step);
+            }
+
+            function render(){
+              var total = 0, count = 0, best = 0, active = 0;
+              for (var i = 0; i < DAYS; i++){
+                var s = daySum(i); total += s; count += items(i).length;
+                if (s > best) best = s; if (s > 0) active++;
+              }
+              animateTotal(total);
+              var ti = todayIndex();
+              var ended = ti >= DAYS;
+              var status, progress;
+              if (ti < 0){
+                var n = -ti;
+                status = "⏳ Startet " + (n === 1 ? "morgen" : "in " + n + " Tagen") + " · " + dateStr(dayDate(0));
+                progress = 0;
+              } else if (!ended){
+                status = "⚔️ Tag " + (ti+1) + " von " + DAYS + " · noch " + (DAYS-ti-1) + " Tage";
+                progress = (ti+1) / DAYS;
+              } else {
+                status = "🏁 Pirate Token beendet";
+                progress = 1;
+              }
+              $("status").textContent = status;
+              $("bar").style.width = (progress*100) + "%";
+              $("sItems").textContent = count;
+              var elapsed = Math.max(1, Math.min(DAYS, ti + 1));
+              $("sAvg").textContent = fmt(ti < 0 ? 0 : total / elapsed);
+              $("sBest").textContent = fmt(best);
+
+              var html = "";
+              for (var d = 0; d < DAYS; d++){
+                var cls = "day glass";
+                if (d === ti) cls += " today";
+                else if (d > ti) cls += " future";
+                else cls += " done";
+                var c = items(d).length;
+                html += '<div class="' + cls + '" data-day="' + d + '">' +
+                  '<div class="num">Tag ' + (d+1) + '</div>' +
+                  '<div class="date">' + dateStr(dayDate(d)) + '</div>' +
+                  '<div class="sum">' + fmt(daySum(d)) + ' <small>V-Bucks</small></div>' +
+                  '<div class="cnt">' + c + (c === 1 ? " Item" : " Items") + '</div></div>';
+              }
+              $("days").innerHTML = html;
+
+              var f = $("final");
+              f.className = "final glass" + (ended ? " ended" : "");
+              f.innerHTML = '<div class="label">' + (ended ? "🏆 Endergebnis" : "Zwischenstand") + '</div>' +
+                '<div class="big">' + fmt(total) + ' V-Bucks</div>' +
+                '<p>' + (ended
+                  ? "Du hast mit dem Pirate Token insgesamt <b>" + fmt(total) + " V-Bucks</b> gespart – mit " + count + " Items an " + active + " Tagen. Arrr! 🏴‍☠️"
+                  : "Zeitraum: " + dateStr(dayDate(0)) + " – " + dateStr(dayDate(DAYS-1)) + "<br>Am Ende siehst du hier dein Endergebnis.") + '</p>';
+            }
+
+            function renderSheet(){
+              var i = openDay;
+              $("dsTitle").textContent = "Tag " + (i+1);
+              $("dsSub").textContent = dateStr(dayDate(i), true);
+              $("dsSum").textContent = fmt(daySum(i)) + " V-Bucks gespart";
+              var list = items(i);
+              if (!list.length){
+                $("dsItems").innerHTML = '<div class="empty">Noch keine Items an diesem Tag.</div>';
+              } else {
+                $("dsItems").innerHTML = list.map(function(it){
+                  return '<div class="item"><div class="n">' + esc(it.name) + '</div>' +
+                    '<div class="v">' + fmt(it.vb) + ' 🪙</div>' +
+                    '<button class="del" data-id="' + it.id + '">✕</button></div>';
+                }).join("");
+              }
+            }
+
+            function openSheet(id){
+              $("overlay").classList.add("show");
+              $(id).classList.add("show");
+            }
+            function closeSheets(){
+              var was = $("daySheet").classList.contains("show") || $("setSheet").classList.contains("show");
+              $("overlay").classList.remove("show");
+              $("daySheet").classList.remove("show");
+              $("setSheet").classList.remove("show");
+              document.activeElement && document.activeElement.blur && document.activeElement.blur();
+              openDay = -1;
+              return was;
+            }
+            window.onAndroidBack = function(){ return closeSheets(); };
+
+            function toast(msg){
+              var t = $("toast"); t.textContent = msg; t.classList.add("show");
+              clearTimeout(toast._t); toast._t = setTimeout(function(){ t.classList.remove("show"); }, 1800);
+            }
+            function coins(el){
+              var r = el.getBoundingClientRect();
+              for (var k = 0; k < 10; k++){
+                var c = document.createElement("div");
+                c.className = "coin"; c.textContent = "🪙";
+                c.style.left = (r.left + r.width/2 - 13) + "px";
+                c.style.top = (r.top) + "px";
+                c.style.setProperty("--x", (Math.random()*240 - 120) + "px");
+                c.style.setProperty("--y", (-80 - Math.random()*180) + "px");
+                document.body.appendChild(c);
+                setTimeout(function(n){ return function(){ n.remove(); }; }(c), 1000);
+              }
+            }
+
+            $("days").addEventListener("click", function(e){
+              var el = e.target.closest(".day"); if (!el) return;
+              openDay = Number(el.getAttribute("data-day"));
+              $("inName").value = ""; $("inVb").value = "";
+              renderSheet(); openSheet("daySheet");
+            });
+            $("dsItems").addEventListener("click", function(e){
+              var b = e.target.closest(".del"); if (!b) return;
+              var id = b.getAttribute("data-id");
+              state.days[openDay] = items(openDay).filter(function(x){ return String(x.id) !== id; });
+              save(); renderSheet(); render(); toast("Item entfernt");
+            });
+            [500, 800, 1000, 1200, 1500, 2000].forEach(function(v){
+              var c = document.createElement("div");
+              c.className = "chip"; c.textContent = fmt(v);
+              c.onclick = function(){ $("inVb").value = v; };
+              $("chips").appendChild(c);
+            });
+            function addItem(){
+              var name = $("inName").value.trim();
+              var vb = parseInt($("inVb").value, 10);
+              if (!name){ toast("Bitte Item-Namen eingeben"); $("inName").focus(); return; }
+              if (!(vb > 0)){ toast("Bitte V-Bucks eingeben"); $("inVb").focus(); return; }
+              if (!state.days[openDay]) state.days[openDay] = [];
+              state.days[openDay].push({ id: Date.now() + "" + Math.floor(Math.random()*1000), name: name, vb: vb });
+              save();
+              $("inName").value = ""; $("inVb").value = "";
+              renderSheet(); render();
+              coins($("addBtn"));
+              toast("+" + fmt(vb) + " V-Bucks gespart 🪙");
+            }
+            $("addBtn").addEventListener("click", addItem);
+            $("inVb").addEventListener("keydown", function(e){ if (e.key === "Enter") addItem(); });
+            $("inName").addEventListener("keydown", function(e){ if (e.key === "Enter") $("inVb").focus(); });
+
+            $("overlay").addEventListener("click", closeSheets);
+            $("settingsBtn").addEventListener("click", function(){
+              $("inStart").value = state.start; openSheet("setSheet");
+            });
+            $("closeSet").addEventListener("click", closeSheets);
+            $("saveStart").addEventListener("click", function(){
+              var v = $("inStart").value;
+              if (!/^\d{4}-\d{2}-\d{2}$/.test(v)){ toast("Ungültiges Datum"); return; }
+              state.start = v; save(); render(); closeSheets(); toast("Startdatum gespeichert");
+            });
+            $("resetBtn").addEventListener("click", function(){
+              if (confirm("Wirklich ALLE Einträge löschen?")){
+                state.days = {}; save(); render(); closeSheets(); toast("Alles gelöscht");
+              }
+            });
+
+            render();
+            setInterval(render, 60000);
+          })();
+          </script>
+          </body>
+          </html>
+          EOF
 
       - name: APK bauen
-        run: gradle assembleDebug --no-daemon
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: APK umbenennen
+        run: cp app/build/outputs/apk/debug/app-debug.apk PirateTokenCounter.apk
 
       - name: APK hochladen
         uses: actions/upload-artifact@v4
         with:
-          name: app-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: PirateTokenCounter-APK
+          path: PirateTokenCounter.apk
